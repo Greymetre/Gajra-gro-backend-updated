@@ -752,6 +752,14 @@ export class CustomersService {
 
         ]
       };
+      // a document checked by the sales team and not verified (approved) by the admin yet;
+      // a rejected document clears its check, so it leaves this list too
+      let checkedCondition = {
+        $or: ['gstin', 'pan', 'aadhar', 'other', 'bank', 'upi'].map((doc) => ({
+          [`kycChecked.${doc}.checked`]: true,
+          [`verified.${doc}Verified`]: { $ne: true },
+        })),
+      };
       // customer fields first, bank fields after, so the bank join can run on fewer customers
       const approvedCustomerPart = [
         { "kycInfo.aadharFrontImage": { $ne: "" } },
@@ -796,7 +804,7 @@ export class CustomersService {
       ];
       return {
         bankInfoStages,
-        kycConditions: { Pending: pendingCondition, Rejected: rejectedCondition, Incomplete: incompleteCondition, Approved: approvedCondition },
+        kycConditions: { Pending: pendingCondition, Checked: checkedCondition, Rejected: rejectedCondition, Incomplete: incompleteCondition, Approved: approvedCondition },
         approvedCustomerPart,
         // customer type and mechanic category go first, they are indexed
         firstMatch: { $and: [customerTypeCond, loyaltyCategoryCond] },
@@ -860,6 +868,9 @@ export class CustomersService {
       } else {
         if (paginationDto.condition.includes("Pending")) {
           conditions.push(kycConditions.Pending);
+        }
+        if (paginationDto.condition.includes("Checked")) {
+          conditions.push(kycConditions.Checked);
         }
         if (paginationDto.condition.includes("Rejected")) {
           conditions.push(kycConditions.Rejected);
@@ -1034,6 +1045,7 @@ export class CustomersService {
             $facet: {
               All: count,
               Pending: [{ $match: kycConditions.Pending }, ...count],
+              Checked: [{ $match: kycConditions.Checked }, ...count],
               Rejected: [{ $match: kycConditions.Rejected }, ...count],
               Incomplete: [{ $match: kycConditions.Incomplete }, ...count],
               // bank details are joined only for customers already verified on the customer side
