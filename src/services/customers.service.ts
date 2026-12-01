@@ -769,29 +769,41 @@ export class CustomersService {
           [`verified.${doc}Verified`]: { $ne: true },
         })),
       };
-      // customer fields first, bank fields after, so the bank join can run on fewer customers
+      // Approved: Aadhaar verified, and the bank passbook or the UPI verified (either one is enough).
+      // customer fields first, bank / UPI fields after, so the bank join can run on fewer customers
       const approvedCustomerPart = [
         { "kycInfo.aadharFrontImage": { $ne: "" } },
         { "kycInfo.aadharBackImage": { $ne: "" } },
-        { "kycInfo.passbookImage": { $ne: "" } },
         { "verified.aadharVerified": true },
-        { "verified.bankVerified": true },
+        {
+          $or: [
+            { "kycInfo.passbookImage": { $ne: "" }, "verified.bankVerified": true },
+            { "kycInfo.upiImage": { $ne: "" }, "verified.upiVerified": true },
+          ]
+        },
       ];
       let approvedCondition = {
         $and: [
           ...approvedCustomerPart,
-          { "bankInfos.bankInfo.accountNo": { $ne: "" } },
           {
             $or: [
-              { "bankInfos.bankInfo.verified": true },
-              { "bankInfos.upiInfo.verified": true },
+              {
+                "kycInfo.passbookImage": { $ne: "" },
+                "verified.bankVerified": true,
+                "bankInfos.bankInfo.accountNo": { $nin: ["", null] },
+              },
+              {
+                "kycInfo.upiImage": { $ne: "" },
+                "verified.upiVerified": true,
+                "bankInfos.upiInfo.upiNumber": { $nin: ["", null] },
+              },
             ]
           },
         ]
       }
 
-      // some KYC document is verified (approved) by the admin, but not both Aadhaar and bank passbook yet:
-      // the customer reaches "Approved" only once Aadhaar and bank passbook are both verified
+      // some KYC document is verified (approved) by the admin, but the customer is not Approved yet:
+      // Aadhaar, or both the bank passbook and the UPI, are still not verified
       let partialCondition = {
         $and: [
           {
@@ -802,7 +814,7 @@ export class CustomersService {
           {
             $or: [
               { "verified.aadharVerified": { $ne: true } },
-              { "verified.bankVerified": { $ne: true } },
+              { "verified.bankVerified": { $ne: true }, "verified.upiVerified": { $ne: true } },
             ],
           },
         ],
