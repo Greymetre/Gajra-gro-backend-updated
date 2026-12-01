@@ -781,6 +781,24 @@ export class CustomersService {
         ]
       }
 
+      // some KYC document is verified (approved) by the admin, but not both Aadhaar and bank passbook yet:
+      // the customer reaches "Approved" only once Aadhaar and bank passbook are both verified
+      let partialCondition = {
+        $and: [
+          {
+            $or: ['gstin', 'pan', 'aadhar', 'other', 'bank', 'upi'].map((doc) => ({
+              [`verified.${doc}Verified`]: true,
+            })),
+          },
+          {
+            $or: [
+              { "verified.aadharVerified": { $ne: true } },
+              { "verified.bankVerified": { $ne: true } },
+            ],
+          },
+        ],
+      };
+
       if (paginationDto.customerType.length === 1) {
         const customerType = paginationDto.customerType[0];
         if (customerType === "Mechanic" || customerType === "Retailer") {
@@ -804,7 +822,7 @@ export class CustomersService {
       ];
       return {
         bankInfoStages,
-        kycConditions: { Pending: pendingCondition, Checked: checkedCondition, Rejected: rejectedCondition, Incomplete: incompleteCondition, Approved: approvedCondition },
+        kycConditions: { Pending: pendingCondition, Checked: checkedCondition, Rejected: rejectedCondition, Incomplete: incompleteCondition, PartiallyApproved: partialCondition, Approved: approvedCondition },
         approvedCustomerPart,
         // customer type and mechanic category go first, they are indexed
         firstMatch: { $and: [customerTypeCond, loyaltyCategoryCond] },
@@ -877,6 +895,9 @@ export class CustomersService {
         }
         if (paginationDto.condition.includes("Incomplete")) {
           conditions.push(kycConditions.Incomplete);
+        }
+        if (paginationDto.condition.includes("Partially Approved")) {
+          conditions.push(kycConditions.PartiallyApproved);
         }
         if (paginationDto.condition.includes("Approved")) {
           conditions.push(kycConditions.Approved);
@@ -1048,6 +1069,7 @@ export class CustomersService {
               Checked: [{ $match: kycConditions.Checked }, ...count],
               Rejected: [{ $match: kycConditions.Rejected }, ...count],
               Incomplete: [{ $match: kycConditions.Incomplete }, ...count],
+              "Partially Approved": [{ $match: kycConditions.PartiallyApproved }, ...count],
               // bank details are joined only for customers already verified on the customer side
               Approved: [
                 { $match: { $and: approvedCustomerPart } },
