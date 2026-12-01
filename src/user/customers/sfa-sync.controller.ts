@@ -18,6 +18,13 @@ export class SfaSyncController {
     return await this.customersService.customerStatusFromSfa(body);
   }
 
+  // { sfaCustomerId, groCustomerId, mobile, userMobile, reportingMobile }: the customer's assigned user changed in SFA
+  @Post('customers/assign')
+  @HttpCode(200)
+  protected async customerAssign(@Body() body: any) {
+    return await this.customersService.customerAssignFromSfa(body);
+  }
+
   // { sfaCustomerId, groCustomerId, mobile }: the customer's KYC documents, bank and UPI details (read only)
   @Post('customers/kyc')
   @HttpCode(200)

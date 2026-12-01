@@ -1970,6 +1970,52 @@ export class CustomersService {
     return { updated: 1, customerid: customer._id.toString() };
   };
 
+  // SFA posts { sfaCustomerId, groCustomerId, mobile, userMobile, reportingMobile } when a customer's assigned user
+  // changes in SFA: the same user (matched by mobile, SFA users are synced here) becomes its Assigned User here.
+  // An empty userMobile clears it; a user not on Gajra Gro yet leaves the customer as it is.
+  public async customerAssignFromSfa(body: any): Promise<any> {
+    const or: any[] = [];
+    if (body?.groCustomerId && ObjectId.isValid(body.groCustomerId)) {
+      or.push({ _id: ObjectId(body.groCustomerId) });
+    }
+    if (Number(body?.sfaCustomerId)) {
+      or.push({ sfaCustomerId: Number(body.sfaCustomerId) });
+    }
+    const mobile = normalizeMobile(body?.mobile);
+    if (mobile.length === 10) {
+      or.push({ mobile });
+    }
+    if (!or.length) {
+      throw new BadRequestException('sfaCustomerId, groCustomerId or mobile is required');
+    }
+
+    // Prefer the linked ids over the mobile
+    const candidates = await this.customerModel.find({ $or: or }).select('_id sfaCustomerId mobile').exec();
+    const customer = candidates.find((c: any) => c._id.toString() === String(body?.groCustomerId))
+      || candidates.find((c: any) => Number(body?.sfaCustomerId) && c.sfaCustomerId === Number(body.sfaCustomerId))
+      || candidates[0];
+    if (!customer) {
+      return { updated: 0, message: 'Customer not found in Gajra Gro' };
+    }
+
+    const userMobile = normalizeMobile(body?.userMobile);
+    if (userMobile.length !== 10) {
+      await this.customerModel.updateOne({ _id: customer._id }, { $set: { userAssign: {} } } as any).exec();
+      return { updated: 1, customerid: customer._id.toString(), userid: null };
+    }
+    const [user] = await this.groUsersBySfaMobiles([userMobile]);
+    if (!user) {
+      return { updated: 0, customerid: customer._id.toString(), message: 'Assigned user is not on Gajra Gro yet' };
+    }
+    const [reporting] = await this.groUsersBySfaMobiles([body?.reportingMobile]);
+    const userAssign: any = { userid: user._id };
+    if (reporting) {
+      userAssign.reporting = reporting._id;
+    }
+    await this.customerModel.updateOne({ _id: customer._id }, { $set: { userAssign } } as any).exec();
+    return { updated: 1, customerid: customer._id.toString(), userid: user._id.toString() };
+  };
+
   // SFA posts { sfaCustomerId, groCustomerId, mobile }: that customer's KYC documents (read only) for the SFA
   // customer page. Images are relative upload paths; SFA prefixes its Gajra Gro image URL.
   public async customerKycForSfa(body: any): Promise<any> {
