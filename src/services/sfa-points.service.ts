@@ -15,9 +15,20 @@ import { Redemption, RedemptionDocument } from "../entities/redemption.entity";
  * (all earned - redeemed up to then), months in India time.
  * Customer counts: how many customers earned / redeemed / still hold points (all time), and how many earned /
  * redeemed in the chart months (earnedCustomersPeriod / redeemedCustomersPeriod).
+ * slabs: customers with points in their wallet (earned - redeemed > 0) by balance slab, with the points they hold.
  */
 @Injectable()
 export class SfaPointsService {
+    // outstanding balance slabs: [label, from, to] (to null = and above)
+    private static readonly SLABS: [string, number, number | null][] = [
+        ["1 to 500", 1, 500],
+        ["501 to 1,000", 501, 1000],
+        ["1,001 to 2,000", 1001, 2000],
+        ["2,001 to 5,000", 2001, 5000],
+        ["5,001 to 10,000", 5001, 10000],
+        ["Above 10,000", 10001, null],
+    ];
+
     constructor(
         @InjectModel(Customer.name) private customerModel: Model<CustomerDocument>,
         @InjectModel(Transaction.name) private transactionModel: Model<TransactionDocument>,
@@ -114,10 +125,17 @@ export class SfaPointsService {
         let earnedCustomers = 0;
         let redeemedCustomers = 0;
         let outstandingCustomers = 0;
+        const slabs = SfaPointsService.SLABS.map(([label, from, to]) => ({ label, from, to, customers: 0, points: 0 }));
         for (const [e, r] of perCustomer.values()) {
             if (e > 0) earnedCustomers++;
             if (r > 0) redeemedCustomers++;
-            if (Math.round(e - r) > 0) outstandingCustomers++;
+            const held = Math.round(e - r);
+            if (held > 0) {
+                outstandingCustomers++;
+                const slab = slabs.find((x) => held >= x.from && (x.to === null || held <= x.to));
+                slab.customers++;
+                slab.points += held;
+            }
         }
 
         // running balance over every month, then the last monthsBack (this month included) for the chart
@@ -175,6 +193,7 @@ export class SfaPointsService {
             outstandingCustomers,
             earnedCustomersPeriod: earnedPeriod.size,
             redeemedCustomersPeriod: redeemedPeriod.size,
+            slabs,
             opening: Math.round(opening),
             monthly,
         };
