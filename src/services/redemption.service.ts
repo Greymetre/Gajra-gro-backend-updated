@@ -877,8 +877,8 @@ export class RedemptionService {
       { $limit: 1 }
     ]).exec();
 
-    const result: any = (Array.isArray(data) && data.length) ? data[0] : { _id: null, creditpoint: 0, redeempoint: 0, balance: 0, rejectedpoint: 0 };
-    return { ...result, ...(await this.welcomeLock(customerid, result)) };
+    const points: any = (Array.isArray(data) && data.length) ? data[0] : { _id: null, creditpoint: 0, redeempoint: 0, balance: 0, rejectedpoint: 0 };
+    return { ...points, ...(await this.welcomeLock(customerid, points)) };
   };
 
   // Welcome points stay locked until the customer's own earned points (every credit but welcome points) reach
