@@ -716,29 +716,13 @@ export class CustomersService {
         ]
       }
 
+      // a KYC document rejected (CRM or SFA app) and not uploaded again / verified since. A document that was
+      // never uploaded is not "rejected" (it is missing), so it does not count here.
       let rejectedCondition = {
-        $or: [
-          {
-            $and: [{ "verified.aadharVerified": { $in: [false] }, "kycInfo.aadharFrontImage": "", "kycInfo.aadharBackImage": "" },]
-          },
-          {
-            $or: [
-              {
-                $and: [{ "verified.bankVerified": { $in: [false] }, "kycInfo.passbookImage": "" },]
-              },
-              {
-                $and: [{ "verified.upiVerified": { $in: [false] }, "kycInfo.upiImage": "" },]
-              }
-            ]
-          },
-          {
-            $and: [{ "verified.gstinVerified": { $in: [false] }, "kycInfo.gstinImage": "" },]
-          },
-          {
-            $and: [{ "verified.panVerified": { $in: [false] }, "kycInfo.panImage": "" },]
-          },
-
-        ]
+        $or: ['gstin', 'pan', 'aadhar', 'other', 'bank', 'upi'].map((doc) => ({
+          [`kycRejected.${doc}.at`]: { $exists: true },
+          [`verified.${doc}Verified`]: { $ne: true },
+        })),
       }
 
       let incompleteCondition = {
@@ -1609,28 +1593,28 @@ export class CustomersService {
       // Only a newly uploaded image replaces (and un-verifies) a document; a
       // side that wasn't re-uploaded keeps its stored image.
       if (customerKycDto.aadharFrontImage) {
-        customerToUpdate.set({ "verified.aadharVerified": false, "kycChecked.aadhar": null, "kycInfo.aadharFrontImage": customerKycDto.aadharFrontImage });
+        customerToUpdate.set({ "verified.aadharVerified": false, "kycChecked.aadhar": null, "kycRejected.aadhar": null, "kycInfo.aadharFrontImage": customerKycDto.aadharFrontImage });
       }
       if (customerKycDto.aadharBackImage) {
-        customerToUpdate.set({ "verified.aadharVerified": false, "kycChecked.aadhar": null, "kycInfo.aadharBackImage": customerKycDto.aadharBackImage });
+        customerToUpdate.set({ "verified.aadharVerified": false, "kycChecked.aadhar": null, "kycRejected.aadhar": null, "kycInfo.aadharBackImage": customerKycDto.aadharBackImage });
       }
       if (customerKycDto.gstinImage) {
-        customerToUpdate.set({ "verified.gstinVerified": false, "kycChecked.gstin": null, "kycInfo.gstinImage": customerKycDto.gstinImage });
+        customerToUpdate.set({ "verified.gstinVerified": false, "kycChecked.gstin": null, "kycRejected.gstin": null, "kycInfo.gstinImage": customerKycDto.gstinImage });
       }
       if (customerKycDto.panImage) {
-        customerToUpdate.set({ "verified.panVerified": false, "kycChecked.pan": null, "kycInfo.panImage": customerKycDto.panImage });
+        customerToUpdate.set({ "verified.panVerified": false, "kycChecked.pan": null, "kycRejected.pan": null, "kycInfo.panImage": customerKycDto.panImage });
       }
       if (customerKycDto.otherFrontImage) {
-        customerToUpdate.set({ "verified.otherVerified": false, "kycChecked.other": null, "kycInfo.otherFrontImage": customerKycDto.otherFrontImage });
+        customerToUpdate.set({ "verified.otherVerified": false, "kycChecked.other": null, "kycRejected.other": null, "kycInfo.otherFrontImage": customerKycDto.otherFrontImage });
       }
       if (customerKycDto.otherBackImage) {
-        customerToUpdate.set({ "verified.otherVerified": false, "kycChecked.other": null, "kycInfo.otherBackImage": customerKycDto.otherBackImage });
+        customerToUpdate.set({ "verified.otherVerified": false, "kycChecked.other": null, "kycRejected.other": null, "kycInfo.otherBackImage": customerKycDto.otherBackImage });
       }
       if (customerKycDto.passbookImage) {
-        customerToUpdate.set({ "verified.bankVerified": false, "kycChecked.bank": null, "kycInfo.passbookImage": customerKycDto.passbookImage });
+        customerToUpdate.set({ "verified.bankVerified": false, "kycChecked.bank": null, "kycRejected.bank": null, "kycInfo.passbookImage": customerKycDto.passbookImage });
       }
       if (customerKycDto.upiImage) {
-        customerToUpdate.set({ "verified.upiVerified": false, "kycChecked.upi": null, "kycInfo.upiImage": customerKycDto.upiImage });
+        customerToUpdate.set({ "verified.upiVerified": false, "kycChecked.upi": null, "kycRejected.upi": null, "kycInfo.upiImage": customerKycDto.upiImage });
       }
       // Blank / missing numbers keep the stored value (clearing is done via Reject).
       for (const key of ['gstinNo', 'panNo', 'aadharNo', 'otherNo', 'otherName']) {
@@ -1640,6 +1624,7 @@ export class CustomersService {
         }
       }
       customerToUpdate.markModified('kycChecked');
+      customerToUpdate.markModified('kycRejected');
       return await customerToUpdate.save();
     } catch (err) {
       throw new BadRequestException(err);
@@ -1684,23 +1669,23 @@ export class CustomersService {
       existingCustomer.shopimage = customerDetailsDto.shopimage ?? existingCustomer.shopimage;
       if (customerDetailsDto.aadharFrontImage) {
 
-        existingCustomer.set({ "verified.aadharVerified": false, "kycChecked.aadhar": null, "kycInfo.aadharFrontImage": customerDetailsDto.aadharFrontImage });
+        existingCustomer.set({ "verified.aadharVerified": false, "kycChecked.aadhar": null, "kycRejected.aadhar": null, "kycInfo.aadharFrontImage": customerDetailsDto.aadharFrontImage });
       }
       if (customerDetailsDto.aadharBackImage) {
 
-        existingCustomer.set({ "verified.aadharVerified": false, "kycChecked.aadhar": null, "kycInfo.aadharBackImage": customerDetailsDto.aadharBackImage });
+        existingCustomer.set({ "verified.aadharVerified": false, "kycChecked.aadhar": null, "kycRejected.aadhar": null, "kycInfo.aadharBackImage": customerDetailsDto.aadharBackImage });
       }
       if (customerDetailsDto.gstinImage) {
-        existingCustomer.set({ "verified.gstinVerified": false, "kycChecked.gstin": null, "kycInfo.gstinImage": customerDetailsDto.gstinImage });
+        existingCustomer.set({ "verified.gstinVerified": false, "kycChecked.gstin": null, "kycRejected.gstin": null, "kycInfo.gstinImage": customerDetailsDto.gstinImage });
       }
       if (customerDetailsDto.panImage) {
-        existingCustomer.set({ "verified.panVerified": false, "kycChecked.pan": null, "kycInfo.panImage": customerDetailsDto.panImage });
+        existingCustomer.set({ "verified.panVerified": false, "kycChecked.pan": null, "kycRejected.pan": null, "kycInfo.panImage": customerDetailsDto.panImage });
       }
       if (customerDetailsDto.otherBackImage || customerDetailsDto.otherFrontImage) {
-        existingCustomer.set({ "verified.otherVerified": false, "kycChecked.other": null, "kycInfo.otherFrontImage": customerDetailsDto.otherFrontImage, "kycInfo.otherBackImage": customerDetailsDto.otherBackImage });
+        existingCustomer.set({ "verified.otherVerified": false, "kycChecked.other": null, "kycRejected.other": null, "kycInfo.otherFrontImage": customerDetailsDto.otherFrontImage, "kycInfo.otherBackImage": customerDetailsDto.otherBackImage });
       }
       if (customerDetailsDto.passbookImage) {
-        existingCustomer.set({ "verified.bankVerified": false, "kycChecked.bank": null, "kycInfo.passbookImage": customerDetailsDto.passbookImage });
+        existingCustomer.set({ "verified.bankVerified": false, "kycChecked.bank": null, "kycRejected.bank": null, "kycInfo.passbookImage": customerDetailsDto.passbookImage });
       }
       if (customerDetailsDto.gstinNo) {
         existingCustomer.set({ "kycInfo.gstinNo": customerDetailsDto.gstinNo });
@@ -1718,7 +1703,7 @@ export class CustomersService {
         existingCustomer.set({ "kycInfo.otherName": customerDetailsDto.otherName });
       }
       if (customerDetailsDto.upiImage) {
-        existingCustomer.set({ "verified.upiVerified": false, "kycChecked.upi": null, "kycInfo.upiImage": customerDetailsDto.upiImage });
+        existingCustomer.set({ "verified.upiVerified": false, "kycChecked.upi": null, "kycRejected.upi": null, "kycInfo.upiImage": customerDetailsDto.upiImage });
       }
       if (customerDetailsDto.upiNumber) {
         // add upi number in setting Customer
@@ -1729,6 +1714,7 @@ export class CustomersService {
         }
       }
       existingCustomer.markModified('kycChecked');
+      existingCustomer.markModified('kycRejected');
       const updatedRecord = await existingCustomer.save();
 
       if (existingCustomer) {
@@ -2976,6 +2962,9 @@ export class CustomersService {
       isVerified ? kycVerifiedDTO.details : undefined
     );
     const customerSet: any = { ...sets.customerSet, [kycVerifiedDTO.verifiedTo]: isVerified };
+    // a verified document is no longer rejected
+    const verifiedDoc = (/^verified\.(\w+)Verified$/.exec(kycVerifiedDTO.verifiedTo) || [])[1];
+    if (isVerified && verifiedDoc) customerSet[`kycRejected.${verifiedDoc}`] = null;
     const settingSet: any = sets.settingSet;
     if (kycVerifiedDTO.verifiedTo == 'verified.upiVerified') settingSet['upiInfo.verified'] = isVerified;
 
@@ -3168,6 +3157,9 @@ export class CustomersService {
 
       // A rejected document has to be checked again by the sales team
       updateDocs[`kycChecked.${kycRejectDTO.kycdocs}`] = null;
+      // remembered for the "Rejected" KYC status filter until a new image is uploaded or it is verified
+      updateDocs[`kycRejected.${kycRejectDTO.kycdocs}`] = { at: new Date() };
+      updateDocs[`verified.${kycRejectDTO.kycdocs}Verified`] = false;
       return await this.customerModel.findOneAndUpdate({ _id: ObjectId(kycRejectDTO.customerid) },
         {
           $set: updateDocs

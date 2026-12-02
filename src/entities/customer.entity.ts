@@ -198,6 +198,11 @@ export class Customer {
     approved?: boolean; approvedBy?: Types.ObjectId; approvedByName?: string; approvedAt?: Date;
   } | null>;
 
+  // KYC documents rejected (CRM or SFA app) and not uploaded again / verified since: { [doc]: { at } }.
+  // Drives the "Rejected" KYC status filter. Cleared when a new image is uploaded or the document is verified.
+  @Prop({ type: Object, default: {} })
+  kycRejected: Record<string, { at: Date } | null>;
+
   @Prop({ type: Object })
   benifresiry : {
     bankAccountBeneficiaryId : { type: String },
