@@ -14,6 +14,9 @@ import { PaginationRequestDto } from 'src/dto/pagination-dto';
 import { async } from 'rxjs';
 import { CustomerIdDTO } from 'src/dto/dashboard-dto';
 const ObjectId = require('mongoose').Types.ObjectId;
+// Welcome points can be redeemed only once the customer has earned this many points of their own (scans /
+// schemes); with the 50 welcome points that makes 300. Every other point can be redeemed from the first one.
+export const WELCOME_UNLOCK_EARNED_POINTS = 250;
 import { addCashfreeBeneficiary, initiateCashfreeTransfer } from 'src/common/utils/cashfree-payout';
 @Injectable()
 export class RedemptionService {
@@ -196,14 +199,16 @@ export class RedemptionService {
       const setting = await this.getRedemptionSetting()
       const points = await this.getCustomerBalancePoint(customer._id)
       const redeemPoints = amount * (Number(setting?.point_value) || 1)
-      if (setting.first_threshold && points.redeempoint === 0 && points.balance < setting.threshold) {
-        throw new BadRequestException(`You must require atleast ${setting.threshold} points to redeem`);
+      // No minimum points: a customer with complete KYC (Aadhaar + bank passbook or UPI verified) can redeem
+      // any balance. An admin redeeming for the customer skips the KYC check.
+      const verified: any = (customer as any).verified || {};
+      if (!isAdmin && !(verified.aadharVerified === true && (verified.bankVerified === true || verified.upiVerified === true))) {
+        throw new BadRequestException('Please complete your KYC (Aadhaar and bank passbook or UPI verified) to redeem');
       }
-      if (setting.every_threshold && points.balance < setting.threshold) {
-        throw new BadRequestException(`You must require atleast ${setting.threshold} points to redeem`);
-      }
-      if (points.balance < redeemPoints) {
-        throw new BadRequestException('insufficient balance');
+      if (points.redeemableBalance < redeemPoints) {
+        throw new BadRequestException(points.lockedWelcomePoints > 0 && points.balance >= redeemPoints
+          ? `Your ${points.lockedWelcomePoints} welcome points unlock after you earn ${points.pointsToUnlockWelcome} more points. You can redeem up to ${points.redeemableBalance} points now.`
+          : 'insufficient balance');
       }
 
       const transaction = await this.transactionModel.create({ customerType: customer.customerType, customerid: customer._id, points: redeemPoints, pointType: "Redemption", transactionType: "Dr" });
@@ -579,7 +584,7 @@ export class RedemptionService {
   public async createUserRedemption(createRedemptionDto: CreateGiftRedemptionDto, req: Request): Promise<any> {
     const authInfo = await getCustomerAuthInfo(req.headers)
     const points = await this.getCustomerBalancePoint(authInfo._id)
-    if (points.balance >= createRedemptionDto.redeemedpoints) {
+    if (points.redeemableBalance >= createRedemptionDto.redeemedpoints) {
       const refno = await this.getNewRefNoRedemption()
       const redemption = new this.redemptionModel({ ...createRedemptionDto, customerid: authInfo._id, refno: refno, type: "Gift", status: "Open" });
       if (redemption.save()) {
@@ -872,13 +877,36 @@ export class RedemptionService {
       { $limit: 1 }
     ]).exec();
 
-    return (Array.isArray(data) && data.length) ? data[0] : { _id: null, creditpoint: 0, redeempoint: 0, balance: 0, rejectedpoint: 0 }
+    const result: any = (Array.isArray(data) && data.length) ? data[0] : { _id: null, creditpoint: 0, redeempoint: 0, balance: 0, rejectedpoint: 0 };
+    return { ...result, ...(await this.welcomeLock(customerid, result)) };
   };
+
+  // Welcome points stay locked until the customer's own earned points (every credit but welcome points) reach
+  // WELCOME_UNLOCK_EARNED_POINTS. redeemableBalance = balance without the locked welcome points.
+  private async welcomeLock(customerid: any, points: any): Promise<any> {
+    const rows = await this.transactionModel.aggregate([
+      { $match: { customerid: ObjectId(customerid), transactionType: "Cr", pointType: /^welcome point$/i } },
+      { $group: { _id: null, points: { $sum: { $convert: { input: "$points", to: "double", onError: 0, onNull: 0 } } } } },
+    ]).exec();
+    const welcomePoints = Number(rows?.[0]?.points) || 0;
+    const earnedPoints = Math.max((Number(points?.creditpoint) || 0) - welcomePoints, 0);
+    const welcomeUnlocked = earnedPoints >= WELCOME_UNLOCK_EARNED_POINTS;
+    const lockedWelcomePoints = welcomeUnlocked ? 0 : welcomePoints;
+    return {
+      welcomePoints,
+      earnedPoints,
+      welcomeUnlocked,
+      lockedWelcomePoints,
+      // own points still needed to unlock the welcome points
+      pointsToUnlockWelcome: welcomeUnlocked || !welcomePoints ? 0 : WELCOME_UNLOCK_EARNED_POINTS - earnedPoints,
+      redeemableBalance: Math.max((Number(points?.balance) || 0) - lockedWelcomePoints, 0),
+    };
+  }
 
   public async paytmRedemption(walletRedemptionDto: CreateWalletRedemptionDto, req: Request): Promise<any> {
     const authInfo = await getCustomerAuthInfo(req.headers)
     const points = await this.getCustomerBalancePoint(authInfo._id)
-    if (points.balance >= walletRedemptionDto.redeemedpoints) {
+    if (points.redeemableBalance >= walletRedemptionDto.redeemedpoints) {
       const refno = await this.getNewRefNoRedemption()
       const redemption = new this.redemptionModel({ ...walletRedemptionDto, customerid: authInfo._id, refno: refno, status: "Open" });
       if (redemption.save()) {

@@ -770,15 +770,22 @@ export class TransactionsService {
           },
         ]);
 
-        if (findPoint.length > 0 && findPoint[0].totalTransaction < 300) {
-          let totalPoints = transactions.reduce((acc, t) => acc + (t.points || 0), 0);
-          let totalTransactionPoints = totalPoints + findPoint[0].totalTransaction;
-
-          if (totalTransactionPoints >= 300) {
+        // There is no minimum to redeem: the customer can redeem from the first points they earn themselves
+        // (welcome points stay locked until 250 earned points), so "Redemption is ON" goes with the first scan.
+        const newPoints = transactions.reduce((acc, t) => acc + (Number(t.points) || 0), 0);
+        if (newPoints > 0) {
+          const earnedBefore = await this.transactionModel.countDocuments({
+            customerid: ObjectId(customerInfo._id),
+            transactionType: "Cr",
+            pointType: { $not: /^welcome point$/i },
+          } as any);
+          if (earnedBefore === 0) {
+            const customerForPush: any = await this.customerModel.findOne({ _id: ObjectId(customerInfo._id) })
+              .select('firmName deviceInfo').lean().exec();
             await this.sendPushNotificationSafely(
-              findPoint[0].deviceToken,
+              customerForPush?.deviceInfo?.deviceToken || findPoint?.[0]?.deviceToken || "",
               "Redemption is ON!! 💸💸",
-              `${findPoint[0].firmName}, You are eligible to redeem points`,
+              `${customerForPush?.firmName || findPoint?.[0]?.firmName || ''}, You are eligible to redeem points`,
               "Profile"
             );
           }

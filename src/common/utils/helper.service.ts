@@ -231,7 +231,9 @@ export class CronHelper {
             from: "transactions",
             localField: "_id",
             foreignField: "customerid",
+            // points the customer earned (scans / schemes): welcome points alone do not call for KYC yet
             pipeline: [
+              { $match: { transactionType: "Cr", pointType: { $not: /^welcome point$/i } } },
               { $project: { _id: 1, points: 1, } },
             ],
             as: "transactionsInfo",
@@ -249,7 +251,8 @@ export class CronHelper {
       ]);
       if (customer.length > 0) {
         for await (let user of customer) {
-          if (user.transactionsInfo >= 300) {
+          // any earned points: there is no minimum to redeem any more, only KYC
+          if (user.transactionsInfo > 0) {
             await PushNotification(`${user.deviceInfo}`, `Submit KYC 📰`, `${user.firmName},Submit your KYC Document`, "Profile");
 
           }

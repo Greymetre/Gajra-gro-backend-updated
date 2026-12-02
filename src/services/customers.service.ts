@@ -619,9 +619,8 @@ export class CustomersService {
     throw new BadRequestException("Error in Create Customer");
   };
 
-  // KYC is checked only for customers who can redeem: at least one QR scan and 300+ credit points
-  // (the same total that switches on the "Redemption is ON" notification). Cached briefly because it
-  // groups every credit transaction.
+  // KYC is checked only for customers who can redeem: at least one QR scan (any points; there is no
+  // minimum to redeem any more). Cached briefly because it groups every credit transaction.
   // ids are kept highest credit points first, with their points alongside, so a KYC status list can be
   // ordered by points.
   private redeemEligibleCache: { at: number; ids: any[]; points: number[] } | null = null;
@@ -642,7 +641,7 @@ export class CustomersService {
             scans: { $sum: { $cond: [{ $ne: [{ $ifNull: ["$coupon", ""] }, ""] }, 1, 0] } },
           },
         },
-        { $match: { points: { $gte: 300 }, scans: { $gt: 0 } } },
+        { $match: { points: { $gt: 0 }, scans: { $gt: 0 } } },
         { $sort: { points: -1 } },
         { $project: { _id: 1, points: 1 } },
       ])
