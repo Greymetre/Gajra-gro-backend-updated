@@ -718,12 +718,28 @@ export class CustomersService {
 
       // a KYC document rejected (CRM or SFA app) and not uploaded again / verified since. A document that was
       // never uploaded is not "rejected" (it is missing), so it does not count here.
-      let rejectedCondition = {
-        $or: ['gstin', 'pan', 'aadhar', 'other', 'bank', 'upi'].map((doc) => ({
+      // kycRejected.<doc> marks rejections from now on. Older ones (since 18 Nov 2026) left kycChecked.<doc> set to
+      // null with the image cleared: a never uploaded document has no kycChecked.<doc> at all, and a new upload
+      // or an un-check keeps an image, so null + no image means rejected. Rejections before that left no trace.
+      // images a rejection clears, per document (all of them must be empty)
+      const rejectedImage: Record<string, string[]> = {
+        gstin: ['gstinImage'], pan: ['panImage'], aadhar: ['aadharFrontImage', 'aadharBackImage'],
+        other: ['otherFrontImage', 'otherBackImage'], bank: ['passbookImage'], upi: ['upiImage'],
+      };
+      const rejectedOr: any[] = [];
+      Object.keys(rejectedImage).forEach((doc) => {
+        rejectedOr.push({
           [`kycRejected.${doc}.at`]: { $exists: true },
           [`verified.${doc}Verified`]: { $ne: true },
-        })),
-      }
+        });
+        const old: any = {
+          [`kycChecked.${doc}`]: { $type: 'null' },
+          [`verified.${doc}Verified`]: { $ne: true },
+        };
+        rejectedImage[doc].forEach((image) => { old[`kycInfo.${image}`] = { $in: ['', null] }; });
+        rejectedOr.push(old);
+      });
+      let rejectedCondition = { $or: rejectedOr };
 
       let incompleteCondition = {
         $and: [
