@@ -691,23 +691,27 @@ export class CustomersService {
         }
         loyaltyCategoryCond = or.length ? { $or: or } : {};
       }
+      // a rejected document keeps its images, so "not rejected" is checked by the kycRejected mark
       let pendingCondition = {
         $and: [
           { "kycInfo.aadharFrontImage": { $ne: "" } },
           { "kycInfo.aadharBackImage": { $ne: "" } },
           { "verified.aadharVerified": false },
+          { "kycRejected.aadhar.at": { $exists: false } },
           {
             $or: [
               {
                 $and: [
                   { "kycInfo.passbookImage": { $ne: "" } },
-                  { "verified.bankVerified": false }
+                  { "verified.bankVerified": false },
+                  { "kycRejected.bank.at": { $exists: false } }
                 ]
               },
               {
                 $and: [
                   { "kycInfo.upiImage": { $ne: "" } },
-                  { "verified.upiVerified": false }
+                  { "verified.upiVerified": false },
+                  { "kycRejected.upi.at": { $exists: false } }
                 ]
               }
             ]
@@ -1317,6 +1321,8 @@ export class CustomersService {
               upiNumber: { $ifNull: ["$settingCustomerInfo.upiInfo.upiNumber", ""] },
               upiImage: { $ifNull: ["$kycInfo.upiImage", ""] },
               kycChecked: { $ifNull: ["$kycChecked", {}] },
+              // { <doc>: { at } } for a rejected document (its images are kept)
+              kycRejected: { $ifNull: ["$kycRejected", {}] },
               active: { $ifNull: ["$active", false] },
               // Latest remark matching the current status (active -> last
               // "active" remark, inactive -> last "inactive" remark).
@@ -1570,6 +1576,8 @@ export class CustomersService {
               upiVerified: { $ifNull: ["$verified.upiVerified", false] },
               isUpiAvailable: { $ifNull: ["$settingCustomerInfo.upiInfo.upiNumber", false] },
               isPassBookAvailable: { $ifNull: ["$kycInfo.passbookImage", false] },
+              // { <doc>: { at } } for a rejected document (its images are kept), so the app can ask for a new one
+              kycRejected: { $ifNull: ["$kycRejected", {}] },
             },
           },
           { $limit: 1 },
@@ -3148,46 +3156,13 @@ export class CustomersService {
       throw new BadRequestException('This document is not uploaded yet');
     }
     try {
-      var updateDocs = {}
-      switch (kycRejectDTO.kycdocs) {
-        case 'gstin':
-          updateDocs = { 'kycInfo.gstinNo': '', 'kycInfo.gstinImage': '' }
-          break;
-        case 'pan':
-          updateDocs = { 'kycInfo.panNo': '', 'kycInfo.panImage': '' }
-          break;
-        case 'aadhar':
-          updateDocs = { 'kycInfo.aadharNo': '', 'kycInfo.aadharFrontImage': '', 'kycInfo.aadharBackImage': '' }
-          break;
-        case 'other':
-          updateDocs = { 'kycInfo.otherNo': '', 'kycInfo.otherName': '', 'kycInfo.otherFrontImage': '', 'kycInfo.otherBackImage': '' }
-          break;
-        case 'bank':
-          updateDocs = { 'kycInfo.passbookImage': '' }
-          break;
-        case 'upi':
-          {
-            updateDocs = { 'kycInfo.upiImage': '' }
-            await this.settingCustomerModel.findOneAndUpdate({ customerid: ObjectId(kycRejectDTO.customerid) },
-              {
-                $set: {
-                  "upiInfo.upiNumber": "",
-                  "upiInfo.upiHolderName": "",
-                  "upiInfo.verified": false
-                },
-              },
-              { new: true, useFindAndModify: false }
-            )
-              .then((setting) => {
-                if (!setting)
-                  throw new BadRequestException("Customer Info Not Exist");
-                return setting;
-              });
-            await this.customerModel.findOneAndUpdate({ _id: ObjectId(kycRejectDTO.customerid) }, { $set: { "verified.upiVerified": false } }, { new: true, useFindAndModify: false, upsert: true })
-          }
-          break;
-        default:
-          break;
+      // A rejection keeps the uploaded document (images, number, bank / UPI details) so it can still be
+      // seen in the CRM; only its status changes. The customer replaces it by uploading again.
+      const updateDocs = {}
+      if (kycRejectDTO.kycdocs === 'upi') {
+        await this.settingCustomerModel.updateOne({ customerid: ObjectId(kycRejectDTO.customerid) },
+          { $set: { "upiInfo.verified": false } }
+        ).exec();
       }
       const findCustomer = await this.customerModel.findOne({ _id: ObjectId(kycRejectDTO.customerid) })
 
