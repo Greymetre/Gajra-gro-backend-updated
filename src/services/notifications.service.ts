@@ -157,8 +157,9 @@ export class NotificationsService {
 
   async sendNews(input: SendNewsInput, image: Express.Multer.File | undefined, createdBy: string) {
     try {
-      const title = String(input.title || '').trim();
-      const message = String(input.message || '').trim();
+      // A multipart form sends every new line as \r\n; the CRM counts it as one character, so count \n too
+      const title = String(input.title || '').replace(/\r\n?/g, '\n').trim();
+      const message = String(input.message || '').replace(/\r\n?/g, '\n').trim();
       if (!title) throw new BadRequestException('Notification title is required');
       if (!message) throw new BadRequestException('Notification message is required');
       if (title.length > NEWS_TITLE_MAX) throw new BadRequestException(`Title can be at most ${NEWS_TITLE_MAX} characters`);
