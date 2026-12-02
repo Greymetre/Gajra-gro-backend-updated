@@ -13,6 +13,8 @@ import { Redemption, RedemptionDocument } from "../entities/redemption.entity";
  *  - outstanding: earned - redeemed
  * monthly: each month's earned (scan / welcome / other) and redeemed, and the outstanding balance at its end
  * (all earned - redeemed up to then), months in India time.
+ * Customer counts: how many customers earned / redeemed / still hold points (all time), and how many earned /
+ * redeemed in the chart months (earnedCustomersPeriod / redeemedCustomersPeriod).
  */
 @Injectable()
 export class SfaPointsService {
@@ -58,8 +60,24 @@ export class SfaPointsService {
 
         const redemptions = await this.redemptionModel.aggregate([
             { $match: { customerid: { $in: customerIds }, status: { $not: /^\s*(rejected|fail|failed)\s*$/i } } },
-            { $group: { _id: month, points: { $sum: this.toNumber("$points") }, count: { $sum: 1 } } },
+            { $group: { _id: { month, customer: "$customerid" }, points: { $sum: this.toNumber("$points") }, count: { $sum: 1 } } },
         ]).allowDiskUse(true).exec();
+
+        const now = new Date(new Date().toLocaleString("en-US", { timeZone: "Asia/Kolkata" }));
+        const key = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+        const thisMonth = key(now);
+        const start = new Date(now.getFullYear(), now.getMonth() - (monthsBack - 1), 1);
+        const firstChartMonth = key(start);
+
+        // per customer: [earned, redeemed] all time, and who earned / redeemed in the chart months
+        const perCustomer = new Map<string, number[]>();
+        const add = (customer: string, i: number, v: number) => {
+            const p = perCustomer.get(customer) || [0, 0];
+            p[i] += v;
+            perCustomer.set(customer, p);
+        };
+        const earnedPeriod = new Set<string>();
+        const redeemedPeriod = new Set<string>();
 
         const byMonth: Record<string, any> = {};
         const at = (m: string) => (byMonth[m] = byMonth[m] || { scan: 0, welcome: 0, other: 0, scans: 0, redeemed: 0, redemptions: 0, customers: new Set() });
@@ -77,19 +95,32 @@ export class SfaPointsService {
             m.other += row.other;
             m.scans += row.scans;
             if (row.scans > 0) m.customers.add(customer);
+            const counted = row.scan + row.other + (scannerSet.has(customer) ? row.welcome : 0);
+            if (counted > 0 && row._id.month <= thisMonth) {
+                add(customer, 0, counted);
+                if (row._id.month >= firstChartMonth) earnedPeriod.add(customer);
+            }
         }
         for (const row of redemptions) {
-            const m = at(row._id);
+            const m = at(row._id.month);
+            const customer = String(row._id.customer);
             m.redeemed += row.points;
             m.redemptions += row.count;
+            if (row.points > 0 && row._id.month <= thisMonth) {
+                add(customer, 1, row.points);
+                if (row._id.month >= firstChartMonth) redeemedPeriod.add(customer);
+            }
+        }
+        let earnedCustomers = 0;
+        let redeemedCustomers = 0;
+        let outstandingCustomers = 0;
+        for (const [e, r] of perCustomer.values()) {
+            if (e > 0) earnedCustomers++;
+            if (r > 0) redeemedCustomers++;
+            if (Math.round(e - r) > 0) outstandingCustomers++;
         }
 
         // running balance over every month, then the last monthsBack (this month included) for the chart
-        const now = new Date(new Date().toLocaleString("en-US", { timeZone: "Asia/Kolkata" }));
-        const key = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-        const thisMonth = key(now);
-        const start = new Date(now.getFullYear(), now.getMonth() - (monthsBack - 1), 1);
-        const firstChartMonth = key(start);
         let balance = 0;
         let opening = 0;
         const totals = { scan: 0, welcome: 0, other: 0, scans: 0, redeemed: 0 };
@@ -139,6 +170,11 @@ export class SfaPointsService {
             other: Math.round(totals.other),
             redeemed: Math.round(totals.redeemed),
             outstanding: Math.round(balance),
+            earnedCustomers,
+            redeemedCustomers,
+            outstandingCustomers,
+            earnedCustomersPeriod: earnedPeriod.size,
+            redeemedCustomersPeriod: redeemedPeriod.size,
             opening: Math.round(opening),
             monthly,
         };
