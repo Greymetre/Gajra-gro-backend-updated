@@ -3033,12 +3033,35 @@ export class CustomersService {
     }
   };
 
+  // Whether a KYC document was submitted at all (an image or its number), so it can be checked / rejected.
+  // A document never submitted is missing, not rejected.
+  private async kycDocSubmitted(customerid: any, doc: string): Promise<boolean> {
+    const fields: Record<string, string[]> = {
+      gstin: ['gstinImage', 'gstinNo'], pan: ['panImage', 'panNo'],
+      aadhar: ['aadharFrontImage', 'aadharBackImage', 'aadharNo'],
+      other: ['otherFrontImage', 'otherBackImage', 'otherNo'], bank: ['passbookImage'], upi: ['upiImage'],
+    };
+    if (!fields[doc]) return true;
+    const customer: any = await this.customerModel.findOne({ _id: ObjectId(customerid) }).select('kycInfo').lean().exec();
+    if (!customer) return true; // "not found" is reported by the caller
+    if (fields[doc].some((field) => !!String(customer?.kycInfo?.[field] || '').trim())) return true;
+    if (doc === 'bank' || doc === 'upi') {
+      // bank account / UPI id saved without an image (mobile Profile) is still something to review
+      const setting: any = await this.settingCustomerModel.findOne({ customerid: ObjectId(customerid) }).select('bankInfo upiInfo').lean().exec();
+      return !!String(doc === 'bank' ? setting?.bankInfo?.accountNo || '' : setting?.upiInfo?.upiNumber || '').trim();
+    }
+    return false;
+  }
+
   // CRM "Checked" checkbox: the sales team has checked this KYC document (before / without approving it)
   public async kycChecked(kycCheckedDTO: KycCheckedDTO, authInfo: any): Promise<any> {
     const checked = kycCheckedDTO.checked === true;
     // A document can be checked only once a sales person (Assigned User) is assigned to the customer;
     // un-checking is always allowed
     if (checked) {
+      if (!(await this.kycDocSubmitted(kycCheckedDTO.customerid, kycCheckedDTO.kycdocs))) {
+        throw new BadRequestException('This document is not uploaded yet');
+      }
       const current: any = await this.customerModel.findOne({ _id: ObjectId(kycCheckedDTO.customerid) }).select('userAssign').lean().exec();
       if (!current) {
         throw new NotFoundException('Customer not found');
@@ -3076,7 +3099,10 @@ export class CustomersService {
       : null;
     const customer = await this.customerModel.findOneAndUpdate(
       { _id: ObjectId(kycCheckedDTO.customerid) },
-      { $set: { ...detailSets.customerSet, [`kycChecked.${kycCheckedDTO.kycdocs}`]: value } },
+      // un-checking removes the mark: a null mark (with no image) is how older rejections show in the Rejected filter
+      checked
+        ? { $set: { ...detailSets.customerSet, [`kycChecked.${kycCheckedDTO.kycdocs}`]: value } }
+        : { $unset: { [`kycChecked.${kycCheckedDTO.kycdocs}`]: "" } },
       { new: true, useFindAndModify: false }
     ).select('_id kycChecked').lean().exec();
     if (!customer) {
@@ -3118,6 +3144,10 @@ export class CustomersService {
   }
 
   public async kycRejected(kycRejectDTO: KycRejectDTO): Promise<any> {
+    // a document never uploaded is missing, not rejected
+    if (!(await this.kycDocSubmitted(kycRejectDTO.customerid, kycRejectDTO.kycdocs))) {
+      throw new BadRequestException('This document is not uploaded yet');
+    }
     try {
       var updateDocs = {}
       switch (kycRejectDTO.kycdocs) {
