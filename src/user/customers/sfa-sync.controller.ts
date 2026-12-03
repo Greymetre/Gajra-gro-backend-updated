@@ -53,6 +53,13 @@ export class SfaSyncController {
     return await this.sfaPointsService.outstanding(body);
   }
 
+  // { type: mechanic | retailer }: every customer with points in the wallet, with balance, slab and last redemption
+  @Post('points/outstanding-customers')
+  @HttpCode(200)
+  protected async pointsOutstandingCustomers(@Body() body: any) {
+    return await this.sfaPointsService.outstandingCustomers(body);
+  }
+
   // { month: "YYYY-MM" }: every mechanic's points, redeemed points and unique coupon scans of that month
   // or { from: "YYYY-MM-DD", to: "YYYY-MM-DD" }: the same for those days
   @Post('mechanics/monthly-summary')

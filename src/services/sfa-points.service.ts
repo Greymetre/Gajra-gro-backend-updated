@@ -40,10 +40,17 @@ export class SfaPointsService {
         return { $convert: { input: field, to: "double", onError: 0, onNull: 0 } };
     }
 
-    // { type: "mechanic" | "retailer", months: 12 }
-    public async outstanding(body: any): Promise<any> {
-        const type = /^retailer$/i.test(String(body?.type || "")) ? "Retailer" : "Mechanic";
-        const monthsBack = Math.min(36, Math.max(1, Number(body?.months) || 12));
+    private typeOf(body: any): string {
+        return /^retailer$/i.test(String(body?.type || "")) ? "Retailer" : "Mechanic";
+    }
+
+    private slabOf(held: number) {
+        return SfaPointsService.SLABS.find(([, from, to]) => held >= from && (to === null || held <= to));
+    }
+
+    // the type's customer ids, who ever scanned, and credits / valid redemptions per [month, customer] (with the
+    // last date of each), months in India time
+    private async load(type: string) {
         const customerIds = await this.customerModel.distinct("_id", { customerType: new RegExp(`^${type}$`, "i") }).exec();
         const month = { $dateToString: { format: "%Y-%m", date: "$createdAt", timezone: "Asia/Kolkata" } };
         const isScan = { $ne: [{ $ifNull: ["$coupon", ""] }, ""] };
@@ -66,14 +73,23 @@ export class SfaPointsService {
                     welcome: { $sum: { $cond: [{ $and: [{ $not: ["$isScan"] }, "$isWelcome"] }, "$pts", 0] } },
                     other: { $sum: { $cond: [{ $or: ["$isScan", "$isWelcome"] }, 0, "$pts"] } },
                     scans: { $sum: { $cond: ["$isScan", 1, 0] } },
+                    last: { $max: "$createdAt" },
                 },
             },
         ]).allowDiskUse(true).exec();
 
         const redemptions = await this.redemptionModel.aggregate([
             { $match: { customerid: { $in: customerIds }, status: { $not: /^\s*(rejected|fail|failed)\s*$/i } } },
-            { $group: { _id: { month, customer: "$customerid" }, points: { $sum: this.toNumber("$points") }, count: { $sum: 1 } } },
+            { $group: { _id: { month, customer: "$customerid" }, points: { $sum: this.toNumber("$points") }, count: { $sum: 1 }, last: { $max: "$createdAt" } } },
         ]).allowDiskUse(true).exec();
+        return { customerIds, scannerSet, credits, redemptions };
+    }
+
+    // { type: "mechanic" | "retailer", months: 12 }
+    public async outstanding(body: any): Promise<any> {
+        const type = this.typeOf(body);
+        const monthsBack = Math.min(36, Math.max(1, Number(body?.months) || 12));
+        const { scannerSet, credits, redemptions } = await this.load(type);
 
         const now = new Date(new Date().toLocaleString("en-US", { timeZone: "Asia/Kolkata" }));
         const key = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
@@ -199,5 +215,75 @@ export class SfaPointsService {
             opening: Math.round(opening),
             monthly,
         };
+    }
+
+    /**
+     * { type }: every customer with points in the wallet (earned - redeemed > 0, the same rules as outstanding()),
+     * highest balance first: Gro / SFA ids, name, mobile, city, earned, redeemed, balance, slab, redemptions count,
+     * last credit and last redemption. For the SFA "Outstanding by Slab" export.
+     */
+    public async outstandingCustomers(body: any): Promise<any> {
+        const type = this.typeOf(body);
+        const { scannerSet, credits, redemptions } = await this.load(type);
+        const now = new Date(new Date().toLocaleString("en-US", { timeZone: "Asia/Kolkata" }));
+        const thisMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+        const later = (a: any, b: any) => (!a || (b && new Date(b) > new Date(a)) ? b || a : a);
+
+        const per = new Map<string, { earned: number; redeemed: number; redemptions: number; lastCredit: any; lastRedeemed: any }>();
+        const at = (id: string) => {
+            let p = per.get(id);
+            if (!p) per.set(id, (p = { earned: 0, redeemed: 0, redemptions: 0, lastCredit: null, lastRedeemed: null }));
+            return p;
+        };
+        for (const row of credits) {
+            if (row._id.month > thisMonth) continue;
+            const id = String(row._id.customer);
+            const counted = row.scan + row.other + (scannerSet.has(id) ? row.welcome : 0);
+            if (counted > 0) {
+                const p = at(id);
+                p.earned += counted;
+                p.lastCredit = later(p.lastCredit, row.last);
+            }
+        }
+        for (const row of redemptions) {
+            if (row._id.month > thisMonth || !(row.points > 0)) continue;
+            const p = at(String(row._id.customer));
+            p.redeemed += row.points;
+            p.redemptions += row.count;
+            p.lastRedeemed = later(p.lastRedeemed, row.last);
+        }
+
+        const holders = [...per.entries()].filter(([, p]) => Math.round(p.earned - p.redeemed) > 0);
+        const info = new Map<string, any>();
+        const ids = holders.map(([id]) => id);
+        for (let i = 0; i < ids.length; i += 5000) {
+            const docs = await this.customerModel.find({ _id: { $in: ids.slice(i, i + 5000) } })
+                .select("sfaCustomerId firmName contactPerson mobile address.city address.state active createdAt").lean().exec();
+            for (const d of docs as any[]) info.set(String(d._id), d);
+        }
+
+        const customers = holders.map(([id, p]) => {
+            const d = info.get(id) || {};
+            const balance = Math.round(p.earned - p.redeemed);
+            return {
+                groCustomerId: id,
+                sfaCustomerId: d.sfaCustomerId ?? null,
+                firmName: d.firmName || "",
+                contactPerson: d.contactPerson || "",
+                mobile: d.mobile || "",
+                city: d.address?.city || "",
+                state: d.address?.state || "",
+                active: d.active !== false,
+                joinedAt: d.createdAt || null,
+                earned: Math.round(p.earned),
+                redeemed: Math.round(p.redeemed),
+                balance,
+                slab: this.slabOf(balance)?.[0] || "",
+                redemptions: p.redemptions,
+                lastCredit: p.lastCredit,
+                lastRedeemed: p.lastRedeemed,
+            };
+        }).sort((a, b) => b.balance - a.balance);
+        return { type, customers };
     }
 }
