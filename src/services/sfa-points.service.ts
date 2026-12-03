@@ -15,7 +15,8 @@ import { Redemption, RedemptionDocument } from "../entities/redemption.entity";
  * (all earned - redeemed up to then), months in India time.
  * Customer counts: how many customers earned / redeemed / still hold points (all time), and how many earned /
  * redeemed in the chart months (earnedCustomersPeriod / redeemedCustomersPeriod).
- * slabs: customers with points in their wallet (earned - redeemed > 0) by balance slab, with the points they hold.
+ * slabs: customers with points in their wallet (earned - redeemed > 0) by balance slab, with the points they hold
+ * and how many of them never redeemed (noRedemption).
  */
 @Injectable()
 export class SfaPointsService {
@@ -125,7 +126,7 @@ export class SfaPointsService {
         let earnedCustomers = 0;
         let redeemedCustomers = 0;
         let outstandingCustomers = 0;
-        const slabs = SfaPointsService.SLABS.map(([label, from, to]) => ({ label, from, to, customers: 0, points: 0 }));
+        const slabs = SfaPointsService.SLABS.map(([label, from, to]) => ({ label, from, to, customers: 0, noRedemption: 0, points: 0 }));
         for (const [e, r] of perCustomer.values()) {
             if (e > 0) earnedCustomers++;
             if (r > 0) redeemedCustomers++;
@@ -135,6 +136,7 @@ export class SfaPointsService {
                 const slab = slabs.find((x) => held >= x.from && (x.to === null || held <= x.to));
                 slab.customers++;
                 slab.points += held;
+                if (r <= 0) slab.noRedemption++;
             }
         }
 
