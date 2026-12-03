@@ -681,7 +681,7 @@ export class CustomersService {
       if (paginationDto.customerType?.length) {
         customerTypeCond = { customerType: { $in: paginationDto.customerType } };
       }
-      // mechanic loyalty category: Platinum / Diamond / Gold / Silver / Bronze, "None" = no scan in the period
+      // mechanic loyalty category: Platinum / Gold / Silver / Bronze, "None" = no scan in the period
       let loyaltyCategoryCond: any = {};
       if (Array.isArray(paginationDto.loyaltyCategory) && paginationDto.loyaltyCategory.length) {
         const named = paginationDto.loyaltyCategory.filter((c) => MECHANIC_CATEGORIES.includes(c));

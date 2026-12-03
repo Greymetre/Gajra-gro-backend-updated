@@ -132,7 +132,7 @@ export class CreateLoyaltyschemeDto {
     @Type(() => schemeDetailDTO)
     schemeDetail: schemeDetailDTO;
 
-    // basedOn "Percentage": total % of normal scheme points per mechanic category (Platinum, Diamond, ...)
+    // basedOn "Percentage": total % of normal scheme points per mechanic category (Platinum, Gold, ...)
     @ApiProperty({ type: [CategoryPercentageDTO] })
     @IsOptional()
     @IsArray()

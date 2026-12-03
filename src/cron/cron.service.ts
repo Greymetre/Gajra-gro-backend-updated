@@ -56,7 +56,7 @@ export class CronService {
   }
 
   // Mechanic loyalty category (Platinum .. Bronze) on the 12 months ending last month; a category change
-  // (e.g. Gold -> Diamond) shows in the CRM after this run
+  // (e.g. Gold -> Platinum) shows in the CRM after this run
   @Cron('0 3 * * *')
   async cronJobForMechanicCategory() {
     if (process.env.ENABLE_CRON_JOBS === 'false') return;

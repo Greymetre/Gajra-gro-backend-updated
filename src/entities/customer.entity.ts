@@ -231,7 +231,7 @@ export class Customer {
     updatedAt: Date;
   };
 
-  // Every change of loyaltyCategory.category (e.g. Gold -> Diamond), latest last
+  // Every change of loyaltyCategory.category (e.g. Gold -> Platinum), latest last
   @Prop({ type: [Object], default: undefined })
   loyaltyCategoryHistory: Array<{
     from: string;

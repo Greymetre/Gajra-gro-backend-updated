@@ -448,7 +448,7 @@ export class CronHelper {
     }, full);
   };
 
-  // Platinum / Diamond / Gold / Silver / Bronze of every mechanic (same matrix as the SFA Mechanic Category report)
+  // Platinum / Gold / Silver / Bronze of every mechanic (same matrix as the SFA Mechanic Category report)
   public async refreshMechanicCategories(): Promise<any> {
     return refreshMechanicCategories(this.customerModel, this.transactionModel);
   };

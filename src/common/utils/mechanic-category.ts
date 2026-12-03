@@ -6,22 +6,26 @@ import { TransactionDocument } from '../../entities/transaction.entity';
  * Mechanic loyalty category, the same matrix as the SFA Mechanic Category report (MechanicCategoryReport on SFA),
  * on the 12 months ending last month (India time):
  *
- *   Value level (total points of the 12 months): HV >= 25,000 | MV 10,000 - 24,999 | LV < 10,000
+ *   Value level (total points of the 12 months): HV >= 15,000 | MV 10,000 - 14,999 | LV < 10,000
  *   Frequency level: HF = a scan in all 12 months | MF = a scan in all 4 rolling quarters | LF = anything else
+ *   HF 2nd: 35,000+ points (HV 2nd) with a scan in 11 of the 12 months also counts as HF, so HV-HF (Platinum).
+ *   There is no Diamond category any more: MV-HF is Gold.
  *   Rolling quarters are 3 month blocks from the start of the period (not financial quarters).
  *
  * Points are every credit (welcome / scheme points too); scans are distinct coupons, as in
  * sfa-sync/mechanics/monthly-summary. Mechanics without a scan in the period get no category.
  * Saved on the customer as loyaltyCategory; every change of category is added to loyaltyCategoryHistory.
  */
-export const HIGH_VALUE_POINTS = 25000;
+export const HIGH_VALUE_POINTS = 15000;
 export const MEDIUM_VALUE_POINTS = 10000;
 export const PERIOD_MONTHS = 12;
-export const MECHANIC_CATEGORIES = ['Platinum', 'Diamond', 'Gold', 'Silver', 'Bronze'];
+// HV (2nd) + HF (2nd): this many points with a scan in HF_2ND_MONTHS months is also HV-HF (Platinum)
+export const HIGH_VALUE_2ND_POINTS = 35000;
+export const HF_2ND_MONTHS = 11;
+export const MECHANIC_CATEGORIES = ['Platinum', 'Gold', 'Silver', 'Bronze'];
 export const CATEGORY_BY_CODE = {
   'HV-HF': 'Platinum',
-  'MV-HF': 'Diamond',
-  'HV-MF': 'Gold', 'MV-MF': 'Gold', 'LV-HF': 'Gold',
+  'MV-HF': 'Gold', 'HV-MF': 'Gold', 'MV-MF': 'Gold', 'LV-HF': 'Gold',
   'HV-LF': 'Silver', 'MV-LF': 'Silver', 'LV-MF': 'Silver',
   'LV-LF': 'Bronze',
 };
@@ -45,6 +49,11 @@ export function periodLabel(months: string[]): string {
   return label(months[0]) + ' to ' + label(months[months.length - 1]);
 }
 
+// HF: a scan in all 12 months, or (HF 2nd) in 11 of them with HIGH_VALUE_2ND_POINTS+ points
+function isHighFrequency(points: number, activeMonths: number): boolean {
+  return activeMonths >= PERIOD_MONTHS || (points >= HIGH_VALUE_2ND_POINTS && activeMonths >= HF_2ND_MONTHS);
+}
+
 // byMonth: { 'YYYY-MM': { points, scans } }; months: the 12 months of the period, oldest first
 export function classifyMechanic(byMonth: Record<string, { points: number; scans: number }>, months: string[]) {
   let points = 0;
@@ -59,7 +68,7 @@ export function classifyMechanic(byMonth: Record<string, { points: number; scans
   }
   const activeQuarters = rq.filter(Boolean).length;
   const value = points >= HIGH_VALUE_POINTS ? 'HV' : points >= MEDIUM_VALUE_POINTS ? 'MV' : 'LV';
-  const freq = activeMonths == PERIOD_MONTHS ? 'HF' : activeQuarters == rq.length ? 'MF' : 'LF';
+  const freq = isHighFrequency(points, activeMonths) ? 'HF' : activeQuarters == rq.length ? 'MF' : 'LF';
   return {
     category: CATEGORY_BY_CODE[value + '-' + freq],
     levelCode: value + '-' + freq,
@@ -168,7 +177,7 @@ export function nextCategoryGuide(loyalty: any) {
   const points = Number(loyalty?.points || 0);
   const activeMonths = Number(loyalty?.activeMonths || 0);
   const activeQuarters = Number(loyalty?.activeQuarters || 0);
-  const freq = activeMonths >= PERIOD_MONTHS ? 'HF' : activeQuarters >= 4 ? 'MF' : 'LF';
+  const freq = isHighFrequency(points, activeMonths) ? 'HF' : activeQuarters >= 4 ? 'MF' : 'LF';
   const base = { current, points, activeMonths, activeQuarters, period: loyalty?.period || '' };
 
   if (!current) {
@@ -193,7 +202,7 @@ export function nextCategoryGuide(loyalty: any) {
           : { type: 'everyQuarter', target: 4, done: activeQuarters });
       }
       const gap = requirements.find((r) => r.type === 'points')?.needed || 0;
-      // where meeting them really lands (e.g. Gold with 25,000+ points scanning every month = Platinum)
+      // where meeting them really lands (e.g. Gold with 15,000+ points scanning every month = Platinum)
       const reachedValue = points >= HIGH_VALUE_POINTS || value === 'HV' ? 'HV' : points >= MEDIUM_VALUE_POINTS || value === 'MV' ? 'MV' : 'LV';
       const reachedFreq = FREQ_RANK[freq] >= FREQ_RANK[f] ? freq : f;
       return { requirements, gap, reaches: CATEGORY_BY_CODE[reachedValue + '-' + reachedFreq] };
