@@ -419,6 +419,30 @@ export class KycCheckedDTO {
     details?: Record<string, string>;
 };
 
+// CRM KYC viewer: other customers with the same document number.
+export class KycDuplicateDTO {
+    @ApiProperty()
+    @IsString()
+    @IsMongoId()
+    @IsNotEmpty()
+    @Transform(({ value }) => value.toString())
+    customerid: ObjectId;
+
+    @ApiProperty()
+    @IsString()
+    @IsNotEmpty()
+    @IsEnum(KycDocuments)
+    @Transform(({ value }) => value?.trim())
+    kycdocs: string;
+
+    // Number typed in the viewer; omit to check the stored number.
+    @ApiProperty({ required: false })
+    @IsOptional()
+    @IsString()
+    @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+    docNo?: string;
+};
+
 export class KycRejectDTO {
     @ApiProperty()
     @IsString()

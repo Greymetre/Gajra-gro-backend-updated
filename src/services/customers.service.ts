@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, InternalServerErrorException, UnauthorizedException, NotFoundException } from "@nestjs/common";
+import { BadRequestException, Injectable, InternalServerErrorException, UnauthorizedException, NotFoundException, ConflictException } from "@nestjs/common";
 import { InjectModel } from "@nestjs/mongoose";
 import { Model } from "mongoose";
 import { Customer, CustomerDocument } from "../entities/customer.entity";
@@ -2212,6 +2212,8 @@ export class CustomersService {
     }
 
     if (body.action === 'approve') {
+      // A document another customer has also uploaded cannot be approved (rejecting is still allowed).
+      await this.assertNoKycDuplicate(customer._id, doc);
       // Approved by the sales person; the sales team then verifies it in the CRM (Checked -> Approved -> Verified)
       const approver: any = await this.userModel.findById(customer.userAssign.userid).select('firstName lastName').lean().exec();
       await this.customerModel.updateOne({ _id: customer._id }, {
@@ -2977,8 +2979,99 @@ export class CustomersService {
     return { customerSet, settingSet };
   }
 
+  // Display names of the KYC documents, used in the duplicate-document messages.
+  private static readonly KYC_DOC_LABELS: Record<string, string> = {
+    gstin: 'GSTIN', pan: 'PAN', aadhar: 'Aadhaar', other: 'Document', bank: 'Bank account', upi: 'UPI ID',
+  };
+
+  /**
+   * Other customers who have the same KYC document number (GSTIN / PAN / Aadhaar / other / bank account / UPI ID).
+   * docNo: the number typed in the CRM viewer; when blank, the number stored for this customer is used.
+   * Spaces, hyphens and letter case are ignored, so "1234 5678 9012" matches "123456789012".
+   * Returns [] when there is no number to compare.
+   */
+  public async findKycDuplicates(customerid: any, doc: string, docNo?: string): Promise<any[]> {
+    const customerNoField: Record<string, string> = {
+      gstin: 'kycInfo.gstinNo', pan: 'kycInfo.panNo', aadhar: 'kycInfo.aadharNo', other: 'kycInfo.otherNo',
+    };
+    const settingNoField: Record<string, string> = { bank: 'bankInfo.accountNo', upi: 'upiInfo.upiNumber' };
+    if (!customerNoField[doc] && !settingNoField[doc]) return [];
+    if (!customerid || !ObjectId.isValid(String(customerid))) return [];
+    const selfId = ObjectId(String(customerid));
+
+    let number = typeof docNo === 'string' ? docNo : '';
+    if (!number.trim()) {
+      if (customerNoField[doc]) {
+        const self: any = await this.customerModel.findOne({ _id: selfId }).select('kycInfo').lean().exec();
+        number = String(self?.kycInfo?.[customerNoField[doc].split('.')[1]] || '');
+      } else {
+        const setting: any = await this.settingCustomerModel.findOne({ customerid: selfId }).select('bankInfo upiInfo').lean().exec();
+        number = String(doc === 'bank' ? setting?.bankInfo?.accountNo || '' : setting?.upiInfo?.upiNumber || '');
+      }
+    }
+    const chars = number.replace(/[\s-]/g, '').split('');
+    if (!chars.length) return [];
+    // Same characters, ignoring case and any spaces / hyphens between them.
+    const pattern = new RegExp(`^[\\s-]*${chars.map((c) => c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('[\\s-]*')}[\\s-]*$`, 'i');
+
+    let otherIds: any[];
+    if (customerNoField[doc]) {
+      otherIds = (await this.customerModel.find({ _id: { $ne: selfId }, [customerNoField[doc]]: pattern })
+        .select('_id').limit(20).lean().exec()).map((c: any) => c._id);
+    } else {
+      otherIds = (await this.settingCustomerModel.find({ customerid: { $ne: selfId }, [settingNoField[doc]]: pattern })
+        .select('customerid').limit(20).lean().exec()).map((s: any) => s.customerid).filter(Boolean);
+    }
+    if (!otherIds.length) return [];
+
+    const customers: any[] = await this.customerModel.find({ _id: { $in: otherIds } })
+      .select('_id refno sfaCustomerId firmName contactPerson mobile phoneCode customerType address active verified createdAt')
+      .sort({ createdAt: 1 }).lean().exec();
+    return customers.map((c: any) => ({
+      _id: String(c._id),
+      refno: c.refno ?? null,
+      sfaCustomerId: c.sfaCustomerId ?? null,
+      firmName: c.firmName || '',
+      contactPerson: c.contactPerson || '',
+      mobile: c.mobile || '',
+      phoneCode: c.phoneCode || '+91',
+      customerType: c.customerType || '',
+      city: c.address?.city || '',
+      state: c.address?.state || '',
+      active: c.active !== false,
+      // whether the other customer's copy of this document is already verified
+      documentVerified: !!c.verified?.[`${doc}Verified`],
+      createdAt: c.createdAt || null,
+      documentNo: number.trim(),
+    }));
+  }
+
+  /**
+   * Blocks Checked / Approve / Verify of a KYC document that another customer has also uploaded.
+   * The response carries the other customers (`duplicates`) so the CRM can show who they are.
+   */
+  private async assertNoKycDuplicate(customerid: any, doc: string, docNo?: string): Promise<void> {
+    const duplicates = await this.findKycDuplicates(customerid, doc, docNo);
+    if (!duplicates.length) return;
+    const label = CustomersService.KYC_DOC_LABELS[doc] || 'document';
+    const who = duplicates.slice(0, 3)
+      .map((d) => `${d.firmName || d.contactPerson || 'Customer'} (${d.mobile || 'no mobile'})`)
+      .join(', ');
+    const more = duplicates.length > 3 ? ` and ${duplicates.length - 3} more` : '';
+    throw new ConflictException({
+      message: `This ${label} is already uploaded by another customer: ${who}${more}. It cannot be checked, approved or verified.`,
+      kycdocs: doc,
+      duplicates,
+    });
+  }
+
   public async kycVerified(kycVerifiedDTO: KycVerifiedDTO): Promise<any> {
     const isVerified = kycVerifiedDTO.verified !== false;
+    // A document another customer has also uploaded cannot be verified (un-verifying is always allowed).
+    const verifyDoc = (/^verified\.(gstin|pan|aadhar|other|bank|upi)Verified$/.exec(kycVerifiedDTO.verifiedTo) || [])[1];
+    if (isVerified && verifyDoc) {
+      await this.assertNoKycDuplicate(kycVerifiedDTO.customerid, verifyDoc, kycVerifiedDTO.docNo);
+    }
     const sets = this.buildKycDetailSets(
       kycVerifiedDTO.verifiedTo,
       kycVerifiedDTO.docNo,
@@ -3079,6 +3172,8 @@ export class CustomersService {
       if (!assigned) {
         throw new BadRequestException('Please assign a sales person to this customer first');
       }
+      // A document another customer has also uploaded cannot be checked (un-checking is always allowed).
+      await this.assertNoKycDuplicate(kycCheckedDTO.customerid, kycCheckedDTO.kycdocs, kycCheckedDTO.docNo);
     }
     const existing: any = await this.customerModel.findOne({ _id: ObjectId(kycCheckedDTO.customerid) }).select('kycChecked').lean().exec();
     const newlyChecked = checked && !existing?.kycChecked?.[kycCheckedDTO.kycdocs]?.checked;

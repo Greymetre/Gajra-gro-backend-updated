@@ -31,11 +31,16 @@ export class AllExceptionsFilter implements ExceptionFilter {
     const missingPackingLists = Array.isArray(exception.response?.missingPackingLists)
       ? exception.response.missingPackingLists
       : undefined;
+    // KYC document already uploaded by other customers: who they are (shown in the CRM popup)
+    const duplicates = Array.isArray(exception.response?.duplicates)
+      ? exception.response.duplicates
+      : undefined;
 
     return response.status(status).json({
       isError: true,
       message: firstErrorMessage || exception.message || 'Internal server error.',
       ...(missingPackingLists ? { missingPackingLists } : {}),
+      ...(duplicates ? { duplicates, kycdocs: exception.response?.kycdocs } : {}),
     });
   }
 

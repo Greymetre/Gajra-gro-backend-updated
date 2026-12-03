@@ -13,7 +13,7 @@ import { PaginationRequestDto } from 'src/dto/pagination-dto';
 import { CustomerIdDTO } from 'src/dto/dashboard-dto';
 import { UpiVerifiedDTO } from 'src/dto/bank-info-dto';
 import { getAuthUserInfo } from 'src/common/utils/jwt.helper';
-import { CustomerIdArrayDTO, CustomerListWithStatusDTO, CustomersImportDto, FilterPaginationCustomerDto, KycCheckedDTO, KycRejectDTO, KycVerifiedDTO } from 'src/dto/customer-dto';
+import { CustomerIdArrayDTO, CustomerListWithStatusDTO, CustomersImportDto, FilterPaginationCustomerDto, KycCheckedDTO, KycDuplicateDTO, KycRejectDTO, KycVerifiedDTO } from 'src/dto/customer-dto';
 import { LoginResponseDto } from '../auth/dto/auth.response.dto';
 import { CustomerKycInfoDTO } from 'src/dto/kyc-info-dto';
 import { AddRemarkDTO } from 'src/loyalty/remark/dto/request-remark.dto';
@@ -336,6 +336,14 @@ export class CustomersController {
   protected async kycChecked(@Req() req: Request, @Body() kycCheckedDTO: KycCheckedDTO): Promise<SuccessResponse<any>> {
     const authInfo = await getAuthUserInfo(req.headers);
     const data = await this.customersService.kycChecked(kycCheckedDTO, authInfo);
+    return { data };
+  }
+
+  @ApiOperation({ summary: 'Other customers who uploaded the same KYC document number' })
+  @Post('kycDuplicates')
+  @HttpCode(200)
+  protected async kycDuplicates(@Body() kycDuplicateDTO: KycDuplicateDTO): Promise<SuccessResponse<any>> {
+    const data = await this.customersService.findKycDuplicates(kycDuplicateDTO.customerid, kycDuplicateDTO.kycdocs, kycDuplicateDTO.docNo);
     return { data };
   }
 
