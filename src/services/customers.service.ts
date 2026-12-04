@@ -2279,6 +2279,60 @@ export class CustomersService {
     return refreshMechanicCategories(this.customerModel, this.transactionModel);
   };
 
+  /**
+   * Customer id => [{ division, points, scans }] of the credits between from and to, split by the category
+   * (categoryName) of the credit's product. Counted as in customerMonthlySummary: every credit's points, distinct
+   * coupons as scans. Credits without a product, or a product without a category, are division ''.
+   */
+  private async monthlyDivisionSplit(from: Date, to: Date): Promise<Map<string, any[]>> {
+    const rows = await this.transactionModel.aggregate([
+      { $match: { transactionType: 'Cr', createdAt: { $gte: from, $lt: to } } },
+      {
+        $group: {
+          _id: { customerid: '$customerid', coupon: { $ifNull: ['$coupon', ''] }, productid: { $ifNull: ['$productid', null] } },
+          points: { $sum: '$points' },
+        }
+      },
+      {
+        $group: {
+          _id: { customerid: '$_id.customerid', productid: '$_id.productid' },
+          points: { $sum: '$points' },
+          scans: { $sum: { $cond: [{ $ne: ['$_id.coupon', ''] }, 1, 0] } },
+        }
+      },
+    ]).allowDiskUse(true).exec();
+
+    // product id => category name
+    const productIds = [...new Set(rows.map((r: any) => r._id.productid).filter(Boolean).map(String))].map((id: string) => ObjectId(id));
+    const products: any[] = productIds.length
+      ? await this.transactionModel.db.collection('products').find({ _id: { $in: productIds } }, { projection: { categoryid: 1 } }).toArray()
+      : [];
+    const categoryIds = [...new Set(products.map((p: any) => p.categoryid).filter(Boolean).map(String))].map((id: string) => ObjectId(id));
+    const categories: any[] = categoryIds.length
+      ? await this.transactionModel.db.collection('categories').find({ _id: { $in: categoryIds } }, { projection: { categoryName: 1 } }).toArray()
+      : [];
+    const categoryName = new Map<string, string>(categories.map((c: any) => [String(c._id), String(c.categoryName || '').trim()] as [string, string]));
+    const divisionOf = new Map<string, string>(products.map((p: any) => [String(p._id), categoryName.get(String(p.categoryid)) || ''] as [string, string]));
+
+    const byCustomer = new Map<string, Map<string, { points: number; scans: number }>>();
+    rows.forEach((r: any) => {
+      if (!r._id.customerid) return;
+      const customer = String(r._id.customerid);
+      const division = r._id.productid ? (divisionOf.get(String(r._id.productid)) || '') : '';
+      if (!byCustomer.has(customer)) byCustomer.set(customer, new Map());
+      const split = byCustomer.get(customer);
+      const t = split.get(division) || { points: 0, scans: 0 };
+      t.points += r.points || 0;
+      t.scans += r.scans || 0;
+      split.set(division, t);
+    });
+    const result = new Map<string, any[]>();
+    byCustomer.forEach((split, customer) => {
+      result.set(customer, [...split.entries()].map(([division, t]) => ({ division, points: t.points, scans: t.scans })));
+    });
+    return result;
+  };
+
   public async mechanicMonthlySummary(body: any): Promise<any> {
     return this.customerMonthlySummary(body, /^mechanic$/i);
   };
@@ -2355,6 +2409,10 @@ export class CustomersService {
       if (r._id) totalsOf(r._id).redeemed += r.redeemed || 0;
     });
 
+    // { divisions: true }: also each customer's points and scans per product category (division) of the scanned
+    // coupons; credits without a product (welcome / scheme points) go under ''
+    const divisions = body?.divisions ? await this.monthlyDivisionSplit(from, to) : null;
+
     const ids = [...totals.keys()].map((id) => ObjectId(id));
     const customers = await this.customerModel
       .find({ _id: { $in: ids }, customerType })
@@ -2363,7 +2421,7 @@ export class CustomersService {
       .exec();
     const rows = customers.map((customer: any) => {
       const t = totals.get(String(customer._id));
-      return {
+      const row: any = {
         groCustomerId: String(customer._id),
         sfaCustomerId: customer.sfaCustomerId,
         mobile: customer.mobile,
@@ -2371,6 +2429,8 @@ export class CustomersService {
         redeemed: t.redeemed,
         scans: t.scans,
       };
+      if (divisions) row.divisions = divisions.get(String(customer._id)) || [];
+      return row;
     });
 
     return { month, from: body?.from || null, to: body?.to || body?.from || null, count: rows.length, rows };
