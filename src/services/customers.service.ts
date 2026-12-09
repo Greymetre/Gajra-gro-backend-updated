@@ -2777,15 +2777,33 @@ export class CustomersService {
 
   public async updateUpiInfo(upiInfoDto: UpiInfoDTO): Promise<any> {
     try {
-      return await this.settingCustomerModel.findOneAndUpdate({ customerid: ObjectId(upiInfoDto.customerid) },
+      const customerid = ObjectId(upiInfoDto.customerid);
+      const old: any = await this.settingCustomerModel.findOne({ customerid }, { upiInfo: 1 }).lean();
+      const oldUpi = old?.upiInfo || {};
+      const upiNumber = upiInfoDto.upiNumber ?? oldUpi.upiNumber;
+      const upiInfo: any = { upiNumber, upiHolderName: upiInfoDto.upiHolderName ?? oldUpi.upiHolderName, customerid };
+
+      // Redemptions are paid to the verified UPI id, so a new UPI id has to be verified again
+      // and the payout beneficiary of the old one is removed. An unchanged UPI id stays verified.
+      if (normalizeVpa(upiNumber) === normalizeVpa(oldUpi.upiNumber)) {
+        for (const key of ['verified', 'verifiedBy', 'image', 'paidBy']) {
+          if (oldUpi[key] !== undefined) upiInfo[key] = oldUpi[key];
+        }
+      } else {
+        upiInfo.verified = false;
+        const customer: any = await this.customerModel.findById(customerid, { benifresiry: 1 }).lean();
+        const upiBeneficiaryId = customer?.benifresiry?.upiBeneficiaryId;
+        if (upiBeneficiaryId) await this.deleteBenifresiry(upiBeneficiaryId);
+        await this.customerModel.updateOne({ _id: customerid }, {
+          $set: { "verified.upiVerified": false, "kycChecked.upi": null, "kycRejected.upi": null, "benifresiry.upiBeneficiaryId": "" },
+        });
+      }
+
+      return await this.settingCustomerModel.findOneAndUpdate({ customerid },
         {
           $set: {
-            upiInfo: {
-              upiNumber: upiInfoDto.upiNumber,
-              upiHolderName: upiInfoDto.upiHolderName,
-              customerid: ObjectId(upiInfoDto.customerid)
-            },
-            customerid: ObjectId(upiInfoDto.customerid)
+            upiInfo,
+            customerid
           },
         },
         { new: true, upsert: true, setDefaultsOnInsert: false }
