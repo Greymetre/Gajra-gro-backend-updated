@@ -32,6 +32,8 @@ export interface InitiateTransferResult {
     // false with accepted=false means the outcome is unknown (timeout / network) and the status cron decides.
     rejected: boolean;
     message: string;
+    // Cashfree error code of a refused transfer (e.g. beneficiary_not_found), '' otherwise
+    code: string;
 }
 
 export const initiateCashfreeTransfer = async (
@@ -51,15 +53,16 @@ export const initiateCashfreeTransfer = async (
             },
             { headers: v2Headers(), timeout: REQUEST_TIMEOUT_MS },
         );
-        return { accepted: true, rejected: false, message: '' };
+        return { accepted: true, rejected: false, message: '', code: '' };
     } catch (error) {
         const status = error?.response?.status;
+        const code = String(error?.response?.data?.code || '');
         // Same transfer_id sent twice: Cashfree already has it, the status cron will track it
-        if (status === 409) return { accepted: true, rejected: false, message: '' };
+        if (status === 409) return { accepted: true, rejected: false, message: '', code: '' };
         if (status && status >= 400 && status < 500) {
-            return { accepted: false, rejected: true, message: cashfreeErrorMessage(error) };
+            return { accepted: false, rejected: true, message: cashfreeErrorMessage(error), code };
         }
-        return { accepted: false, rejected: false, message: cashfreeErrorMessage(error) };
+        return { accepted: false, rejected: false, message: cashfreeErrorMessage(error), code: '' };
     }
 };
 
@@ -70,6 +73,10 @@ export interface TransferStatusResult {
     addedOn: string;
     fundSource: string;
     description: string;
+    // Cashfree reason code, e.g. BENE_NOT_REGISTERED for a FAILED transfer
+    code: string;
+    // beneficiary the transfer was sent to
+    beneficiaryId: string;
     // full Cashfree transfer object, used to keep the Cashfree transfer report in sync
     raw?: any;
 }
@@ -89,11 +96,13 @@ export const getCashfreeTransferStatus = async (transferId: string): Promise<Tra
             addedOn: data?.added_on || '',
             fundSource: data?.fundsource_id || '',
             description: data?.status_description || data?.message || '',
+            code: String(data?.status_code || ''),
+            beneficiaryId: String(data?.beneficiary_details?.beneficiary_id || ''),
             raw: data,
         };
     } catch (error) {
         if (error?.response?.status === 404) {
-            return { found: false, status: '', utr: '', addedOn: '', fundSource: '', description: '' };
+            return { found: false, status: '', utr: '', addedOn: '', fundSource: '', description: '', code: '', beneficiaryId: '' };
         }
         throw new Error(`Cashfree status check failed: ${cashfreeErrorMessage(error)}`);
     }
@@ -123,32 +132,86 @@ const getV1Token = async (timeout = REQUEST_TIMEOUT_MS, reuse = false): Promise<
     }
 };
 
+// True when Cashfree refused a transfer because of the beneficiary itself (not registered with the partner bank,
+// does not exist, name differs, ...). Such a beneficiary is removed so the next redemption adds it again.
+export const isBeneficiaryFailure = (code: string, description = ''): boolean =>
+    /bene/i.test(code || '') || (!code && /beneficiary/i.test(description || ''));
+
+export interface CashfreeBeneficiary {
+    id: string;
+    // VERIFIED, INITIATED, INVALID, FAILED, CANCELLED, DELETED
+    status: string;
+    bankAccountNumber: string;
+    bankIfsc: string;
+    vpa: string;
+}
+
+const toBeneficiary = (data: any): CashfreeBeneficiary => ({
+    id: String(data?.beneficiary_id || ''),
+    status: String(data?.beneficiary_status || '').toUpperCase(),
+    bankAccountNumber: String(data?.beneficiary_instrument_details?.bank_account_number || ''),
+    bankIfsc: String(data?.beneficiary_instrument_details?.bank_ifsc || data?.beneficiary_instrument_details?.ifsc || ''),
+    vpa: String(data?.beneficiary_instrument_details?.vpa || ''),
+});
+
+// Beneficiary by its id, or by bank account number + IFSC. null when Cashfree has none; throws on other errors
+// (the error message never carries the account number or the request).
+export const getCashfreeBeneficiary = async (
+    query: { beneficiaryId: string } | { bankAccountNumber: string; bankIfsc: string },
+): Promise<CashfreeBeneficiary | null> => {
+    const params = 'beneficiaryId' in query
+        ? { beneficiary_id: query.beneficiaryId }
+        : { bank_account_number: query.bankAccountNumber, bank_ifsc: query.bankIfsc };
+    try {
+        const { data } = await axios.get(`${CASHFREE_PAYOUT_URL}/beneficiary`, { params, headers: v2Headers(), timeout: REQUEST_TIMEOUT_MS });
+        return toBeneficiary(data);
+    } catch (error) {
+        if (error?.response?.status === 404) return null;
+        // status and Cashfree error code only: the message could repeat the account number that was looked up
+        throw new Error(`Cashfree beneficiary lookup failed: ${error?.response?.status || 'no response'} ${error?.response?.data?.code || ''}`.trim());
+    }
+};
+
 export interface BeneficiaryInput {
     beneId: string;
     name: string;
-    phone: string;
+    phone?: string;
     bankAccount?: string;
     ifsc?: string;
     vpa?: string;
 }
 
-export const addCashfreeBeneficiary = async (beneficiary: BeneficiaryInput): Promise<{ ok: boolean; message: string }> => {
-    const token = await getV1Token();
-    if (!token) return { ok: false, message: 'Unable to connect to Cashfree. Please try again later.' };
+export interface CreateBeneficiaryResult {
+    ok: boolean;
+    // Cashfree already has this beneficiary id, or this bank account + IFSC under another id
+    alreadyExists: boolean;
+    status: string;
+    message: string;
+}
+
+export const createCashfreeBeneficiary = async (beneficiary: BeneficiaryInput): Promise<CreateBeneficiaryResult> => {
+    const body: any = {
+        beneficiary_id: beneficiary.beneId,
+        beneficiary_name: beneficiary.name,
+        beneficiary_instrument_details: beneficiary.vpa
+            ? { vpa: beneficiary.vpa }
+            : { bank_account_number: beneficiary.bankAccount, bank_ifsc: beneficiary.ifsc },
+    };
+    if (beneficiary.phone) {
+        body.beneficiary_contact_details = { beneficiary_phone: beneficiary.phone, beneficiary_country_code: '+91' };
+    }
     try {
-        const { data } = await axios.post(
-            `${CASHFREE_PAYOUT_V1_URL}/addBeneficiary`,
-            { ...beneficiary, email: 'user@example.com', address1: 'Default Address' },
-            {
-                headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-                timeout: REQUEST_TIMEOUT_MS,
-            },
-        );
-        return data?.status === 'SUCCESS'
-            ? { ok: true, message: '' }
-            : { ok: false, message: data?.message || 'Unable to add beneficiary' };
+        const { data } = await axios.post(`${CASHFREE_PAYOUT_URL}/beneficiary`, body, { headers: v2Headers(), timeout: REQUEST_TIMEOUT_MS });
+        return { ok: true, alreadyExists: false, status: toBeneficiary(data).status, message: '' };
     } catch (error) {
-        return { ok: false, message: error?.response?.data?.message || 'Unable to add beneficiary' };
+        const status = error?.response?.status;
+        if (!status) return { ok: false, alreadyExists: false, status: '', message: 'Unable to connect to Cashfree. Please try again later.' };
+        return {
+            ok: false,
+            alreadyExists: status === 409,
+            status: '',
+            message: String(error?.response?.data?.message || 'Unable to add beneficiary').slice(0, 300),
+        };
     }
 };
 

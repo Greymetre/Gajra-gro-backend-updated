@@ -14,7 +14,8 @@ import { InjectModel } from "@nestjs/mongoose";
 import { Model } from "mongoose";
 import { v4 as uuid } from 'uuid';
 import axios from "axios";
-import { getCashfreeTransferStatus } from "./cashfree-payout";
+import { getCashfreeTransferStatus, isBeneficiaryFailure } from "./cashfree-payout";
+import { forgetCashfreeBeneficiary } from "./cashfree-beneficiary";
 import { getAccountSyncState, syncAccountStatementFromCashfree, transferRowFromApi, upsertStatementRows } from "./cashfree-sync";
 import { CASHFREE_STATEMENT_TYPE, CashfreeStatement, CashfreeStatementDocument } from '../../entities/cashfree-statement.entity';
 import { sfaRequestConfig, sfaUrl } from './sfa-client';
@@ -528,6 +529,10 @@ export class CronHelper {
             );
             if (updated) await this.notifyRedemptionCustomer(updated.customerid, "Redemption is Success", "your redemption is Success");
           } else if (["FAILED", "REJECTED", "REVERSED"].includes(transfer.status)) {
+            // e.g. BENE_NOT_REGISTERED: drop that beneficiary so the customer's next redemption adds the account again
+            if (isBeneficiaryFailure(transfer.code, transfer.description)) {
+              await forgetCashfreeBeneficiary(this.customerModel, redemption.customerid, (redemption as any).type === "UPI", transfer.beneficiaryId);
+            }
             await this.rejectCashfreeRedemption(redemption, transfer.description || transfer.status);
           }
           // RECEIVED / PENDING / QUEUED / APPROVAL_PENDING: still in process, check again next minute

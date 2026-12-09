@@ -17,14 +17,17 @@ const ObjectId = require('mongoose').Types.ObjectId;
 // Welcome points can be redeemed only once the customer has earned this many points of their own (scans /
 // schemes); with the 50 welcome points that makes 300. Every other point can be redeemed from the first one.
 export const WELCOME_UNLOCK_EARNED_POINTS = 250;
-import { addCashfreeBeneficiary, initiateCashfreeTransfer } from 'src/common/utils/cashfree-payout';
+import { initiateCashfreeTransfer, isBeneficiaryFailure } from 'src/common/utils/cashfree-payout';
+import { ensureCashfreeBeneficiary, forgetCashfreeBeneficiary, isValidAccountNo, isValidIfsc, isValidVpa, normalizeAccountNo, normalizeIfsc, normalizeVpa } from 'src/common/utils/cashfree-beneficiary';
+import { SettingCustomer, SettingCustomerDocument } from '../entities/setting.customer.entity';
 @Injectable()
 export class RedemptionService {
   constructor(
     @InjectModel(Redemption.name) private redemptionModel: Model<RedemptionDocument>,
     @InjectModel(Customer.name) private customerModel: Model<CustomerDocument>,
     @InjectModel(Transaction.name) private transactionModel: Model<TransactionDocument>,
-    @InjectModel(SettingProject.name) private settingModel: Model<SettingProjectDocument>) {
+    @InjectModel(SettingProject.name) private settingModel: Model<SettingProjectDocument>,
+    @InjectModel(SettingCustomer.name) private settingCustomerModel: Model<SettingCustomerDocument>) {
   }
 
   public async getDate(): Promise<any> {
@@ -102,23 +105,9 @@ export class RedemptionService {
     return redemption;
   }
 
-  // Beneficiary already saved on the customer, or a new one added in Cashfree
+  // Beneficiary for exactly the redemption's account / UPI id (an existing one at Cashfree, or a new one)
   private async ensureBeneficiary(customer: any, redemption: any): Promise<{ ok: boolean; id?: string; message?: string }> {
-    if (!customer) return { ok: false, message: "Customer not found" };
-    const isUpi = redemption.type === "UPI";
-    const field = isUpi ? "upiBeneficiaryId" : "bankAccountBeneficiaryId";
-    const existing = customer?.benifresiry?.[field];
-    if (existing) return { ok: true, id: existing };
-
-    const payment = redemption.payment || {};
-    const beneId = (isUpi ? "UPI_Id" : "AccountId") + customer._id;
-    const result = await addCashfreeBeneficiary(isUpi
-      ? { beneId, name: payment.upiHolderName || customer.firmName || 'default name', phone: String(customer.mobile || ''), vpa: payment.upiNumber }
-      : { beneId, name: payment.holderName, phone: String(customer.mobile || ''), bankAccount: String(payment.accountNo || ''), ifsc: payment.ifsc });
-    if (!result.ok) return { ok: false, message: result.message };
-
-    await this.customerModel.updateOne({ _id: customer._id }, { $set: { [`benifresiry.${field}`]: beneId } });
-    return { ok: true, id: beneId };
+    return ensureCashfreeBeneficiary(this.customerModel, customer, redemption);
   }
 
   // Sends the redemption amount (in rupees) to Cashfree. The redemption _id is the Cashfree transfer_id,
@@ -148,6 +137,9 @@ export class RedemptionService {
     await this.redemptionModel.updateOne({ _id: redemption._id }, { $set: { status: "UNDER PROCESS", statusUpdatedAt: new Date() } });
     const result = await initiateCashfreeTransfer(String(redemption._id), beneficiary.id, amount, redemption.type === "UPI" ? "upi" : "banktransfer");
     if (result.rejected) {
+      if (isBeneficiaryFailure(result.code, result.message)) {
+        await forgetCashfreeBeneficiary(this.customerModel, redemption.customerid, redemption.type === "UPI", beneficiary.id);
+      }
       await this.markRejected(redemption._id, result.message);
       await this.notifyCustomer(redemption.customerid, " Redemption is Rejected  🚫", (name) => `${name}, your redemption is rejected`);
       return { ok: false, message: result.message };
@@ -173,38 +165,69 @@ export class RedemptionService {
     await this.customerModel.updateOne({ _id: ObjectId(customerid) }, { $unset: { redemptionLockUntil: 1 } });
   }
 
+  // A customer's own redemption is paid only to the bank account / UPI id verified in their KYC, whatever the
+  // request carries, so a typed-in or later-changed account can never receive the money.
+  private async kycPayoutDetails(customer: any, type: "IMPS" | "UPI"): Promise<Record<string, string>> {
+    const verified: any = customer?.verified || {};
+    if (verified.aadharVerified !== true || (verified.bankVerified !== true && verified.upiVerified !== true)) {
+      throw new BadRequestException('Please complete your KYC (Aadhaar and bank passbook or UPI verified) to redeem');
+    }
+    const setting: any = await this.settingCustomerModel.findOne({ customerid: customer._id }, { bankInfo: 1, upiInfo: 1 }).lean();
+    if (type === "UPI") {
+      if (verified.upiVerified !== true) {
+        throw new BadRequestException('Your UPI id is not verified. Please redeem to your verified bank account or get your UPI id verified.');
+      }
+      const upiNumber = normalizeVpa(setting?.upiInfo?.upiNumber);
+      if (!isValidVpa(upiNumber)) throw new BadRequestException('Your verified UPI id is missing or invalid. Please contact support.');
+      return { upiNumber, upiHolderName: String(setting?.upiInfo?.upiHolderName || '') };
+    }
+    if (verified.bankVerified !== true) {
+      throw new BadRequestException('Your bank account is not verified. Please redeem to your verified UPI id or get your bank passbook verified.');
+    }
+    const accountNo = normalizeAccountNo(setting?.bankInfo?.accountNo);
+    const ifsc = normalizeIfsc(setting?.bankInfo?.ifsc);
+    if (!isValidAccountNo(accountNo) || !isValidIfsc(ifsc)) {
+      throw new BadRequestException('Your verified bank details are incomplete. Please contact support.');
+    }
+    return { accountNo, ifsc, holderName: String(setting?.bankInfo?.holderName || ''), bankName: String(setting?.bankInfo?.bankName || '') };
+  }
+
   private async createPayoutRedemption(dto: CreateNeftRedemptionDto | CreateUpiRedemptionDto, type: "IMPS" | "UPI"): Promise<any> {
     const raw: any = dto?.payment || {};
     const amount = Number(raw.amount);
     if (!Number.isFinite(amount) || amount <= 0 || Math.abs(Math.round(amount * 100) - amount * 100) > 1e-6) {
       throw new BadRequestException('Please enter a valid amount');
     }
-    const payment = type === "UPI"
-      ? { method: raw.method, upiNumber: String(raw.upiNumber || '').trim(), upiHolderName: raw.upiHolderName, amount }
-      : { method: raw.method, accountNo: String(raw.accountNo || '').trim(), holderName: raw.holderName, bankName: raw.bankName, ifsc: String(raw.ifsc || '').trim(), amount };
-    if (type === "UPI" && !payment.upiNumber) throw new BadRequestException('UPI id is required');
-    if (type === "IMPS" && (!payment.accountNo || !payment.ifsc || !payment.holderName)) {
-      throw new BadRequestException('Account number, IFSC and holder name are required');
-    }
-
+    const isAdmin = dto.isAdmin === true;
     const customer = await this.customerModel.findById(dto.customerid).lean();
     if (!customer) throw new BadRequestException('Customer not found');
+
+    let payment: any;
+    if (isAdmin) {
+      // Redeemed from the CRM for the customer: the account the CRM user entered, paid after approval
+      payment = type === "UPI"
+        ? { method: raw.method, upiNumber: normalizeVpa(raw.upiNumber), upiHolderName: raw.upiHolderName, amount }
+        : { method: raw.method, accountNo: normalizeAccountNo(raw.accountNo), holderName: raw.holderName, bankName: raw.bankName, ifsc: normalizeIfsc(raw.ifsc), amount };
+      if (type === "UPI" && !isValidVpa(payment.upiNumber)) throw new BadRequestException('A valid UPI id is required');
+      if (type === "IMPS" && (!isValidAccountNo(payment.accountNo) || !isValidIfsc(payment.ifsc) || !payment.holderName)) {
+        throw new BadRequestException('A valid account number, IFSC and holder name are required');
+      }
+    } else {
+      const kyc = await this.kycPayoutDetails(customer, type);
+      payment = { method: raw.method, ...kyc, ...(type === "IMPS" && !kyc.holderName ? { holderName: raw.holderName } : {}), amount };
+    }
+
     if (!(await this.acquireRedemptionLock(customer._id))) {
       throw new BadRequestException('Another redemption is in progress. Please try again in a minute.');
     }
 
     let redemption: any;
-    const isAdmin = dto.isAdmin === true;
     try {
       const setting = await this.getRedemptionSetting()
       const points = await this.getCustomerBalancePoint(customer._id)
       const redeemPoints = amount * (Number(setting?.point_value) || 1)
-      // No minimum points: a customer with complete KYC (Aadhaar + bank passbook or UPI verified) can redeem
-      // any balance. An admin redeeming for the customer skips the KYC check.
-      const verified: any = (customer as any).verified || {};
-      if (!isAdmin && !(verified.aadharVerified === true && (verified.bankVerified === true || verified.upiVerified === true))) {
-        throw new BadRequestException('Please complete your KYC (Aadhaar and bank passbook or UPI verified) to redeem');
-      }
+      // No minimum points: a customer with complete KYC (checked in kycPayoutDetails) can redeem any balance.
+      // An admin redeeming for the customer skips the KYC check.
       if (points.redeemableBalance < redeemPoints) {
         throw new BadRequestException(points.lockedWelcomePoints > 0 && points.balance >= redeemPoints
           ? `Your ${points.lockedWelcomePoints} welcome points unlock after you earn ${points.pointsToUnlockWelcome} more points. You can redeem up to ${points.redeemableBalance} points now.`

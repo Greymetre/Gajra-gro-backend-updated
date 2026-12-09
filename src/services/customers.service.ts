@@ -36,6 +36,7 @@ import { CustomerIdDTO } from "src/dto/dashboard-dto";
 import { CustomerViewInterface } from "src/interfaces/customer.interface";
 import { AddRemarkDTO } from "src/loyalty/remark/dto/request-remark.dto";
 import { deleteCashfreeBeneficiary } from 'src/common/utils/cashfree-payout';
+import { normalizeAccountNo, normalizeIfsc, normalizeVpa } from 'src/common/utils/cashfree-beneficiary';
 import { verify } from "crypto";
 // Google Play review account: fixed OTP, no SMS sent
 const PLAY_REVIEW_MOBILE = process.env.PLAY_REVIEW_MOBILE || '9303142046';
@@ -1732,7 +1733,19 @@ export class CustomersService {
         // add upi number in setting Customer
         const settingCustomer = await this.settingCustomerModel.findOne({ customerid: ObjectId(customerid) });
         if (settingCustomer) {
+          const oldUpi = normalizeVpa((settingCustomer as any).upiInfo?.upiNumber);
           settingCustomer.set({ "upiInfo.upiNumber": customerDetailsDto.upiNumber });
+          // Redemptions are paid to the verified UPI id, so a new UPI id has to be verified again
+          // and the payout beneficiary of the old one is removed.
+          if (normalizeVpa(customerDetailsDto.upiNumber) !== oldUpi) {
+            settingCustomer.set({ "upiInfo.verified": false });
+            existingCustomer.set({ "verified.upiVerified": false, "kycChecked.upi": null, "kycRejected.upi": null });
+            const upiBeneficiaryId = existingCustomer.get('benifresiry.upiBeneficiaryId');
+            if (upiBeneficiaryId) {
+              await this.deleteBenifresiry(upiBeneficiaryId);
+              existingCustomer.set({ "benifresiry.upiBeneficiaryId": "" });
+            }
+          }
           await settingCustomer.save();
         }
       }
@@ -1783,10 +1796,39 @@ export class CustomersService {
   public async updateBankInfo(req: Request, bankInfoDto: BankInfoDTO): Promise<any> {
     try {
       const authInfo = await getCustomerAuthInfo(req.headers);
-      return await this.settingCustomerModel.findOneAndUpdate({ customerid: ObjectId(authInfo._id) },
+      const customerid = ObjectId(authInfo._id);
+      const old: any = await this.settingCustomerModel.findOne({ customerid }, { bankInfo: 1 }).lean();
+      const oldBank = old?.bankInfo || {};
+
+      // Only the bank fields are taken from the request (never verified / verifiedBy); a field not sent keeps its value
+      const bankInfo: any = {};
+      for (const key of ['accountNo', 'holderName', 'accountType', 'bankName', 'branch', 'ifsc', 'image']) {
+        const value = (bankInfoDto as any)?.[key];
+        if (value !== undefined && value !== null) bankInfo[key] = String(value).trim();
+        else if (oldBank[key] !== undefined) bankInfo[key] = oldBank[key];
+      }
+
+      // Redemptions are paid to the verified account, so a new account / IFSC has to be verified again
+      // and the payout beneficiary of the old account is removed.
+      const bankChanged = normalizeAccountNo(bankInfo.accountNo) !== normalizeAccountNo(oldBank.accountNo)
+        || normalizeIfsc(bankInfo.ifsc) !== normalizeIfsc(oldBank.ifsc);
+      if (!bankChanged) {
+        if (oldBank.verified !== undefined) bankInfo.verified = oldBank.verified;
+        if (oldBank.verifiedBy !== undefined) bankInfo.verifiedBy = oldBank.verifiedBy;
+      } else {
+        bankInfo.verified = false;
+        const customer: any = await this.customerModel.findById(customerid, { benifresiry: 1 }).lean();
+        const bankBeneficiaryId = customer?.benifresiry?.bankAccountBeneficiaryId;
+        if (bankBeneficiaryId) await this.deleteBenifresiry(bankBeneficiaryId);
+        await this.customerModel.updateOne({ _id: customerid }, {
+          $set: { "verified.bankVerified": false, "kycChecked.bank": null, "kycRejected.bank": null, "benifresiry.bankAccountBeneficiaryId": "" },
+        });
+      }
+
+      return await this.settingCustomerModel.findOneAndUpdate({ customerid },
         {
           $set: {
-            bankInfo: bankInfoDto,
+            bankInfo,
           },
         },
         { new: true, upsert: true, setDefaultsOnInsert: false }

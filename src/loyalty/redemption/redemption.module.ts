@@ -6,6 +6,7 @@ import { Redemption, RedemptionSchema } from '../../entities/redemption.entity';
 import { Transaction, TransactionSchema } from '../../entities/transaction.entity';
 import { SettingProject, SettingProjectSchema } from '../../entities/setting.project.entity';
 import { Customer, CustomerSchema } from '../../entities/customer.entity';
+import { SettingCustomer, SettingCustomerSchema } from '../../entities/setting.customer.entity';
 import { MongooseModule } from '@nestjs/mongoose'
 
 @Module({
@@ -14,6 +15,7 @@ import { MongooseModule } from '@nestjs/mongoose'
     { name: Redemption.name, schema: RedemptionSchema },
     { name: Transaction.name, schema: TransactionSchema },
     { name: SettingProject.name, schema: SettingProjectSchema },
+    { name: SettingCustomer.name, schema: SettingCustomerSchema },
   ])],
   controllers: [RedemptionController],
   providers: [RedemptionService]
