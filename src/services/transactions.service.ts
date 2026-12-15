@@ -993,7 +993,7 @@ export class TransactionsService {
     return transactions;
   }
 
-  // Damage entry approved against one scheme row picked in the CRM: one transaction with that scheme's points
+  // Damage entry approved against one scheme row picked in the CRM: that scheme's points + the category bonus
   private async buildApprovalTransactionForScheme(params: {
     couponCode: string;
     customer: any;
@@ -1001,6 +1001,7 @@ export class TransactionsService {
     schemeid: any;
     selectedPoints?: number;
     createdBy: any;
+    schemeReferenceDate?: Date;
     transactionDate?: Date;
   }): Promise<any[]> {
     if (!params.productid || !ObjectId.isValid(params.productid)) {
@@ -1036,20 +1037,42 @@ export class TransactionsService {
       ? Math.round((schemePoints / 100) * mrp)
       : schemePoints;
 
-    return [{
+    let refno = await this.getNewRefNoTransaction();
+    const transactions: any[] = [{
       coupon: params.couponCode,
       productid: product._id,
       customerid: ObjectId(customerInfo._id),
       schemeid: scheme._id,
       points,
       transactionType: 'Cr',
-      refno: await this.getNewRefNoTransaction(),
+      refno: refno++,
       pointType: scheme.schemeName || 'Coupon Scan',
       modifyByid: params.createdBy,
       createdBy: params.createdBy,
       createdAt: params.transactionDate || new Date(),
       customerType: params.customer.customerType,
     }];
+
+    // the mechanic's category bonus comes on top of the picked row, as in a normal scan
+    if (!isCategoryScheme(scheme)) {
+      const categorySchemes = (await this.getActiveSchemes(params.schemeReferenceDate)).filter((s) =>
+        isCategoryScheme(s) && s.customerType.includes(customerInfo.customerType)
+      );
+      for (const categoryScheme of categorySchemes) {
+        const bonus = categoryBonusPoints(categoryScheme, product._id, customerInfo.loyaltyCategory, points);
+        if (bonus > 0) {
+          transactions.push({
+            ...transactions[0],
+            schemeid: categoryScheme._id,
+            points: bonus,
+            refno: refno++,
+            pointType: categoryScheme.schemeName || 'Coupon Scan',
+          });
+        }
+      }
+    }
+
+    return transactions;
   }
 
   async couponScans(couponsScanDTO: AdminCouponsScanDTO, req?: Request): Promise<any> {
@@ -2461,6 +2484,7 @@ export class TransactionsService {
                   selectedPoints: statusCouponDto.selectedPoints,
                   customer: findCustomer,
                   createdBy: authInfo._id,
+                  schemeReferenceDate: findInvalidCoupon.createdAt,
                   transactionDate,
                 })
                 : await this.buildApprovalTransactionsForActiveSchemes({
