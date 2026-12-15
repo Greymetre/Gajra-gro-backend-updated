@@ -74,8 +74,12 @@ async function findMissed(db) {
     const at = new Date(first.createdAt);
     const customer = customers.get(S(first.customerid));
     if (!customer) continue;
+    // the coupon code is often corrected on approval and the damage entry keeps the old one: then it is the mechanic's
+    // entry approved at the same time, unless that entry's own code has its own transaction
+    const gap = (i) => Math.abs(new Date(i.createdAt).getTime() - at.getTime());
     const entry = byCode.get(key) || (first.createdBy && (byCustomer.get(S(first.customerid)) || [])
-      .find((i) => !up(i.couponCode) && Math.abs(new Date(i.createdAt).getTime() - at.getTime()) < 120000));
+      .filter((i) => gap(i) < 120000 && !(up(i.couponCode) && groups.has(S(i.customerid) + up(i.couponCode))))
+      .sort((x, y) => gap(x) - gap(y))[0]);
     if (!entry && !first.createdBy) continue;
 
     const change = (customer.loyaltyCategoryHistory || []).find((x) => new Date(x.changedAt) > at);
