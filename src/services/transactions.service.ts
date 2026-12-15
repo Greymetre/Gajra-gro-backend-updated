@@ -2263,7 +2263,7 @@ export class TransactionsService {
       totalDocs = await this.invalidCouponModel.countDocuments(finalQuery);
       data = await this.invalidCouponModel
         .find(finalQuery)
-        .populate("customerid", "firmName contactPerson mobile address customerType")
+        .populate("customerid", "firmName contactPerson mobile address customerType loyaltyCategory.category")
         .populate("modifyByid", "firmName contactPerson mobile address customerType")
         .sort({ createdAt: paginationDto.statusType === "Pending" ? 1 : -1 })
         .skip((currentPage - 1) * recordPerPage)
@@ -2280,6 +2280,7 @@ export class TransactionsService {
           createdAt: coupon.createdAt ? coupon.createdAt.toISOString().split("T")[0] : "",
           firmName: customer.firmName || "",
           customerType: customer.customerType || "Mechanic",
+          mechanicCategory: customer.loyaltyCategory?.category || "",
           contactPerson: customer.contactPerson || "",
           modifyFirmName: modifier.firmName || "",
           modifyContactPerson: modifier.contactPerson || "",
