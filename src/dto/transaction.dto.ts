@@ -1,5 +1,5 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { IsOptional, IsString, IsNotEmpty, IsNumber, IsArray, IsDefined, IsDateString, IsMongoId, IsObject, ValidateNested } from 'class-validator';
+import { IsOptional, IsString, IsNotEmpty, IsNumber, IsArray, IsDefined, IsDateString, IsMongoId, IsObject, IsPositive, ValidateNested } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
 import { Types, ObjectId } from "mongoose";
 import { PaginationRequestDto } from './pagination-dto';
@@ -145,6 +145,13 @@ export class AddInvalidCouponDTO {
   @IsDateString()
   @IsOptional()
   createdAt: string;
+
+  // Points printed on the coupon, typed by the CRM user on a direct approval
+  @ApiProperty({ required: false })
+  @IsNumber()
+  @IsPositive()
+  @IsOptional()
+  printedPoints?: number;
 
 }
 

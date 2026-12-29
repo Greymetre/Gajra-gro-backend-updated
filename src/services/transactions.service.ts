@@ -861,6 +861,7 @@ export class TransactionsService {
     customer: any;
     productid?: any;
     couponGg?: string;
+    printedPoints?: number;
     createdBy: any;
     schemeReferenceDate?: Date;
     transactionDate?: Date;
@@ -871,12 +872,23 @@ export class TransactionsService {
       .exec();
     const customerInfo = await this.getCustomerProfileInfo(params.customer._id);
 
+    const [printedCoupon] = params.couponCode ? await this.getCouponsToScans([params.couponCode]) : [];
+
     let product = null;
     if (params.productid && ObjectId.isValid(params.productid)) {
       product = await this.productModel.findOne({ _id: ObjectId(params.productid) });
     }
+    let printedRow = null;
     if (!product && params.couponGg) {
-      product = await this.productModel.findOne({ productNo: params.couponGg });
+      // several products can share a GG number: the coupon's own product comes first
+      const products = await this.productModel.find({ productNo: params.couponGg });
+      const ownProduct = products.find((p) => String(p._id) === String(printedCoupon?.couponInfo?.productid));
+      product = ownProduct || products[0];
+      if (product && params.printedPoints) {
+        printedRow = await this.findPrintedPointsRow([product], params.printedPoints, customerInfo.customerType)
+          || await this.findPrintedPointsRow(products, params.printedPoints, customerInfo.customerType);
+        product = printedRow?.product || product;
+      }
     }
     if (!product) {
       throw new BadRequestException('Product not exist');
@@ -891,9 +903,19 @@ export class TransactionsService {
     const categorySchemes = customerSchemes.filter((scheme) => isCategoryScheme(scheme));
 
     // points frozen when the coupon was printed, only when it is entered against its own product
-    const [printedCoupon] = params.couponCode ? await this.getCouponsToScans([params.couponCode]) : [];
     const printedInfo = String(printedCoupon?.couponInfo?.productid) === String(product._id) ? printedCoupon.couponInfo : null;
-    const frozenRows = frozenPointRows(printedInfo, customerInfo.customerType);
+    let frozenRows = frozenPointRows(printedInfo, customerInfo.customerType);
+
+    // points typed from the coupon label win over the batch and the current Regular schemes
+    if (params.printedPoints) {
+      const frozenTotal = (frozenRows || []).reduce((sum, row) => sum + row.points, 0);
+      if (frozenTotal !== Number(params.printedPoints)) {
+        if (!printedRow) {
+          throw new BadRequestException(`No scheme gives ${params.printedPoints} points for ${params.couponGg}. Please check the coupon points`);
+        }
+        frozenRows = [{ schemeid: printedRow.schemeid, schemeName: printedRow.schemeName, points: printedRow.points }];
+      }
+    }
 
     let refno = await this.getNewRefNoTransaction();
     const transactions = [];
@@ -917,6 +939,10 @@ export class TransactionsService {
 
     // a coupon with frozen base points is not paid again by the current Regular schemes
     for (const scheme of frozenRows ? validSchemes.filter((s) => !isFrozenScheme(s)) : validSchemes) {
+      if (printedRow && (frozenRows || []).some((row) => String(row.schemeid) === String(scheme._id))) {
+        continue;
+      }
+
       if (
         setting?.loyaltyscheme?.customerType_based &&
         !scheme.customerType.includes(customerInfo.customerType)
@@ -991,6 +1017,26 @@ export class TransactionsService {
     }
 
     return transactions;
+  }
+
+  // Scheme line (current or old) that gives exactly the printed points for one of the products, as listed in the
+  // damage entry review; Regular schemes first, then the newest
+  private async findPrintedPointsRow(products: any[], printedPoints: number, customerType: string): Promise<any> {
+    const schemes: any[] = await this.schemeModel
+      .find({ customerType, basedOn: { $ne: 'Percentage' }, 'schemeDetail.products': { $in: products.map((p) => p._id) } })
+      .sort({ startedAt: -1 })
+      .lean();
+    const ordered = [...schemes.filter((s) => isFrozenScheme(s)), ...schemes.filter((s) => !isFrozenScheme(s))];
+    for (const scheme of ordered) {
+      for (const detail of scheme.schemeDetail || []) {
+        if (Number(detail.points) !== Number(printedPoints)) continue;
+        const product = products.find((p) => (detail.products || []).some((id) => String(id) === String(p._id)));
+        if (product) {
+          return { product, schemeid: scheme._id, schemeName: scheme.schemeName, points: Number(detail.points) };
+        }
+      }
+    }
+    return null;
   }
 
   // Damage entry approved against one scheme row picked in the CRM: that scheme's points + the category bonus
@@ -2684,6 +2730,7 @@ export class TransactionsService {
             const transactions = await this.buildApprovalTransactionsForActiveSchemes({
               couponCode: addInvalidCouponDTO.couponCode,
               couponGg: addInvalidCouponDTO.couponGg,
+              printedPoints: addInvalidCouponDTO.printedPoints,
               customer: findCustomer,
               createdBy: authInfo._id,
               schemeReferenceDate: entryDate.date,
