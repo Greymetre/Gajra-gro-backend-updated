@@ -938,12 +938,13 @@ export class CustomersService {
       const eligible = conditions.length ? await this.redeemEligibleCustomers() : null;
       const eligibleCond = eligible ? { _id: { $in: eligible.ids } } : {};
       // a KYC status list shows the customers with the most credit points first
+      // _id breaks ties: customers without a refno would otherwise change order between pages
       const sortStages: any[] = eligible
         ? [
           { $addFields: { kycPointsRank: { $indexOfArray: [eligible.ids, "$_id"] } } },
-          { $sort: { kycPointsRank: 1, refno: -1 } },
+          { $sort: { kycPointsRank: 1, refno: -1, _id: -1 } },
         ]
-        : [{ $sort: { refno: -1 } }];
+        : [{ $sort: { refno: -1, _id: -1 } }];
       const data = await this.customerModel
         .aggregate([
           { $match: { $and: [firstMatch, eligibleCond] } },
